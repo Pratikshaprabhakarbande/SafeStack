@@ -17,6 +17,7 @@ export interface GitHubImportResult {
   defaultBranch: string;
   owner: string;
   repo: string;
+  repoId?: number;
   projectInfo: { name?: string; version?: string; hasTests: boolean };
   error?: string;
 }
@@ -84,9 +85,15 @@ export class GitHubService {
 
       const projectInfo = DependencyParser.getProjectInfo(projectRoot);
 
+      // Attempt to fetch GitHub numeric repo ID and canonical owner/repo
+      const metadata = await this.fetchRepoMetadata(owner, repo);
+      const canonicalOwner = metadata?.owner || owner;
+      const canonicalRepo = metadata?.name || repo;
+
       logger.info('GitHub repository imported successfully', {
-        owner,
-        repo,
+        owner: canonicalOwner,
+        repo: canonicalRepo,
+        repoId: metadata?.id,
         branch: actualBranch,
         projectRoot,
         projectName: projectInfo.name,
@@ -99,8 +106,9 @@ export class GitHubService {
         hasPackageJson,
         hasPackageLock,
         defaultBranch: actualBranch,
-        owner,
-        repo,
+        owner: canonicalOwner,
+        repo: canonicalRepo,
+        repoId: metadata?.id,
         projectInfo,
       };
     } catch (error: any) {
@@ -172,5 +180,32 @@ export class GitHubService {
       return new Octokit({ auth: token });
     }
     return null;
+  }
+
+  /**
+   * Fetch repository metadata (numeric ID, canonical owner/name, default branch)
+   * from GitHub REST API.
+   */
+  static async fetchRepoMetadata(
+    owner: string,
+    repo: string
+  ): Promise<{ id?: number; owner?: string; name?: string; defaultBranch?: string } | null> {
+    try {
+      const client = this.getOctokit() || new Octokit();
+      const res = await client.repos.get({ owner, repo });
+      return {
+        id: res.data.id,
+        owner: res.data.owner?.login || owner,
+        name: res.data.name || repo,
+        defaultBranch: res.data.default_branch,
+      };
+    } catch (err: any) {
+      logger.warn('Could not fetch repo metadata from GitHub API (offline/rate-limited fallback)', {
+        owner,
+        repo,
+        error: err.message,
+      });
+      return null;
+    }
   }
 }

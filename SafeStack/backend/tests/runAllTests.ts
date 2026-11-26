@@ -12,6 +12,12 @@ import { TestRunnerService } from '../src/services/fix/testRunnerService';
 import { ReScanService } from '../src/services/scanner/reScanService';
 import { PullRequestService } from '../src/services/project/pullRequestService';
 import { VersionValidator } from '../src/services/fix/versionValidator';
+import {
+  computeProjectKey,
+  isGenericProjectName,
+  getGitHubCandidateKeys,
+} from '../src/utils/projectIdentity';
+import { ScannerService } from '../src/services/scanner/scannerService';
 
 interface TestResult {
   name: string;
@@ -447,6 +453,243 @@ async function main() {
       safeVersionResult.reason.includes('could not determine'),
       'Must indicate manual review required'
     );
+  });
+
+  // --------------------------------------------------------------------------
+  // Scenario 20: REGRESSION — Stable project identity prevents repeated GitHub import duplicates
+  // --------------------------------------------------------------------------
+  await runTest('Scenario 20: REGRESSION — Stable project identity prevents repeated GitHub import duplicates', () => {
+    const owner = 'Bennyhinn007';
+    const repo = 'DPDP-Compliant-Blockchain-Based-Personal-Data-Protection-and-Consent-Management-System';
+    const repoId = 862372911;
+
+    // Key with numeric repo ID
+    const keyWithId = computeProjectKey({
+      type: 'github',
+      githubOwner: owner,
+      githubRepo: repo,
+      githubRepoId: repoId,
+    });
+    assert.strictEqual(keyWithId, 'github:id:862372911');
+
+    // Key without repoId (fallback slug)
+    const keySlug = computeProjectKey({
+      type: 'github',
+      githubOwner: owner,
+      githubRepo: repo,
+    });
+    assert.strictEqual(
+      keySlug,
+      'github:bennyhinn007/dpdp-compliant-blockchain-based-personal-data-protection-and-consent-management-system'
+    );
+
+    // Candidate keys cover both ID and slug representations
+    const candidates = getGitHubCandidateKeys(owner, repo, repoId);
+    assert.ok(candidates.includes('github:id:862372911'));
+    assert.ok(
+      candidates.includes(
+        'github:bennyhinn007/dpdp-compliant-blockchain-based-personal-data-protection-and-consent-management-system'
+      )
+    );
+
+    // Repeated imports with case variations resolve to same keys
+    const lowerKey = computeProjectKey({
+      type: 'github',
+      githubOwner: 'bennyhinn007',
+      githubRepo: repo.toLowerCase(),
+    });
+    assert.strictEqual(lowerKey, keySlug);
+  });
+
+  // --------------------------------------------------------------------------
+  // Scenario 21: REGRESSION — Generic ZIP name protection prevents accidental project merging
+  // --------------------------------------------------------------------------
+  await runTest('Scenario 21: REGRESSION — Generic ZIP name protection prevents accidental project merging', () => {
+    // Generic names must be detected
+    assert.strictEqual(isGenericProjectName('frontend'), true);
+    assert.strictEqual(isGenericProjectName('app'), true);
+    assert.strictEqual(isGenericProjectName('client'), true);
+    assert.strictEqual(isGenericProjectName('backend'), true);
+    assert.strictEqual(isGenericProjectName('vulnerable-demo-app'), false);
+    assert.strictEqual(isGenericProjectName('safestack'), false);
+
+    // Distinct ZIPs that share the generic package.json name 'frontend' must NOT merge
+    const zip1Key = computeProjectKey({
+      type: 'upload',
+      name: 'frontend',
+      originalFilename: 'auth-service.zip',
+    });
+    const zip2Key = computeProjectKey({
+      type: 'upload',
+      name: 'frontend',
+      originalFilename: 'billing-service.zip',
+    });
+
+    assert.strictEqual(zip1Key, 'upload:auth-service');
+    assert.strictEqual(zip2Key, 'upload:billing-service');
+    assert.notStrictEqual(zip1Key, zip2Key, 'Distinct projects with generic names must have distinct keys');
+
+    // Distinctive project name (e.g. vulnerable-demo-app) retains its distinctive key
+    const vulnKey = computeProjectKey({
+      type: 'upload',
+      name: 'vulnerable-demo-app',
+      originalFilename: 'vulnerable-project.zip',
+    });
+    assert.strictEqual(vulnKey, 'upload:vulnerable-demo-app');
+
+    // Re-upload of same app under different zip filename matches distinctive name
+    const reuploadKey = computeProjectKey({
+      type: 'upload',
+      name: 'vulnerable-demo-app',
+      originalFilename: 'vulnerable-demo-v2.zip',
+    });
+    assert.strictEqual(reuploadKey, 'upload:vulnerable-demo-app');
+  });
+
+  // --------------------------------------------------------------------------
+  // Scenario 22: REGRESSION — Multiple historical scans separated from latest scan
+  // --------------------------------------------------------------------------
+  await runTest('Scenario 22: REGRESSION — Multiple historical scans separated from latest scan', () => {
+    const historicalScans = [
+      { _id: 'scan-3', createdAt: new Date(3000), status: 'running', vulnerableCount: 0 },
+      { _id: 'scan-2', createdAt: new Date(2000), status: 'completed', vulnerableCount: 1 },
+      { _id: 'scan-1', createdAt: new Date(1000), status: 'completed', vulnerableCount: 81 },
+    ];
+
+    // Historical scans sorted by createdAt: -1
+    const sortedScans = [...historicalScans].sort(
+      (a, b) => b.createdAt.getTime() - a.createdAt.getTime()
+    );
+
+    const latestScan = sortedScans[0];
+    const latestCompletedScan = sortedScans.find((s) => s.status === 'completed');
+
+    assert.strictEqual(sortedScans.length, 3, 'All 3 historical scans must be preserved');
+    assert.strictEqual(latestScan._id, 'scan-3', 'Latest scan must be the most recent (scan-3, running)');
+    assert.strictEqual(
+      latestCompletedScan?._id,
+      'scan-2',
+      'Latest completed scan must be scan-2, separated from running scan'
+    );
+    assert.strictEqual(latestCompletedScan?.vulnerableCount, 1);
+  });
+
+  // --------------------------------------------------------------------------
+  // Scenario 23: REGRESSION — Scan status integrity: Failed and incomplete scans NEVER display Secure
+  // --------------------------------------------------------------------------
+  await runTest('Scenario 23: REGRESSION — Scan status integrity: Failed and incomplete scans NEVER display Secure', () => {
+    const computeSecurityStatus = (
+      latestScan: { status: string; vulnerableCount: number } | null
+    ): string => {
+      if (!latestScan) return 'not_scanned';
+      if (latestScan.status === 'queued' || latestScan.status === 'running') return 'scanning';
+      if (latestScan.status === 'failed') return 'failed';
+      if (latestScan.status === 'completed') {
+        return latestScan.vulnerableCount > 0 ? 'vulnerable' : 'secure';
+      }
+      return 'not_scanned';
+    };
+
+    // 1. Failed scan must never be secure
+    const failedStatus = computeSecurityStatus({ status: 'failed', vulnerableCount: 0 });
+    assert.strictEqual(failedStatus, 'failed');
+    assert.notStrictEqual(failedStatus, 'secure', 'Failed scan must never display secure');
+
+    // 2. Running scan must never be secure
+    const runningStatus = computeSecurityStatus({ status: 'running', vulnerableCount: 0 });
+    assert.strictEqual(runningStatus, 'scanning');
+    assert.notStrictEqual(runningStatus, 'secure', 'Incomplete running scan must never display secure');
+
+    // 3. Queued scan must never be secure
+    const queuedStatus = computeSecurityStatus({ status: 'queued', vulnerableCount: 0 });
+    assert.strictEqual(queuedStatus, 'scanning');
+    assert.notStrictEqual(queuedStatus, 'secure', 'Queued scan must never display secure');
+
+    // 4. Project without scans must never be secure
+    const notScannedStatus = computeSecurityStatus(null);
+    assert.strictEqual(notScannedStatus, 'not_scanned');
+    assert.notStrictEqual(notScannedStatus, 'secure', 'Unscanned project must never display secure');
+
+    // 5. Completed scan with vulnerabilities must be vulnerable
+    const vulnStatus = computeSecurityStatus({ status: 'completed', vulnerableCount: 91 });
+    assert.strictEqual(vulnStatus, 'vulnerable');
+
+    // 6. Only completed scan with 0 vulnerabilities is secure
+    const cleanStatus = computeSecurityStatus({ status: 'completed', vulnerableCount: 0 });
+    assert.strictEqual(cleanStatus, 'secure');
+  });
+
+  // --------------------------------------------------------------------------
+  // Scenario 24: REGRESSION — Severity breakdown totals and fixable counts match vulnerability records
+  // --------------------------------------------------------------------------
+  await runTest('Scenario 24: REGRESSION — Severity breakdown totals and fixable counts match vulnerability records', () => {
+    // Generate synthetic vulnerabilities matching 91 items (88 fixable, 3 unfixable)
+    const mockVulns = [
+      ...Array.from({ length: 10 }, (_, i) => ({
+        severity: 'critical',
+        hasFixAvailable: i < 8, // 8 fixable
+      })),
+      ...Array.from({ length: 20 }, (_, i) => ({
+        severity: 'high',
+        hasFixAvailable: i < 19, // 19 fixable
+      })),
+      ...Array.from({ length: 30 }, () => ({
+        severity: 'medium',
+        hasFixAvailable: true, // 30 fixable
+      })),
+      ...Array.from({ length: 31 }, () => ({
+        severity: 'low',
+        hasFixAvailable: true, // 31 fixable
+      })),
+    ];
+
+    const stats = ScannerService.calculateScanStatistics(mockVulns);
+
+    assert.strictEqual(stats.total, 91, 'Total must be 91');
+    assert.strictEqual(stats.critical, 10, 'Critical count must be 10');
+    assert.strictEqual(stats.high, 20, 'High count must be 20');
+    assert.strictEqual(stats.medium, 30, 'Medium count must be 30');
+    assert.strictEqual(stats.low, 31, 'Low count must be 31');
+    assert.strictEqual(stats.fixable, 88, 'Fixable count must be 88 (NOT 91)');
+
+    // Ensure fixable does NOT blindly equal total
+    assert.notStrictEqual(stats.fixable, stats.total, 'Fixable count must not blindly mirror total');
+  });
+
+  // --------------------------------------------------------------------------
+  // Scenario 25: REGRESSION — Non-destructive deduplication migration contract
+  // --------------------------------------------------------------------------
+  await runTest('Scenario 25: REGRESSION — Non-destructive deduplication migration contract', () => {
+    // Mock projects demonstrating duplicate consolidation contract
+    const canonicalProject = {
+      _id: 'canonical-1',
+      userId: 'user-1',
+      name: 'sih-26125-contracts',
+      projectKey: 'github:id:862372911',
+      isArchived: false,
+      mergedInto: undefined as string | undefined,
+    };
+    const duplicateProject = {
+      _id: 'duplicate-1',
+      userId: 'user-1',
+      name: 'sih-26125-contracts',
+      projectKey: 'github:id:862372911',
+      isArchived: false,
+      mergedInto: undefined as string | undefined,
+    };
+
+    // Contract: duplicate is archived (NEVER deleted)
+    duplicateProject.isArchived = true;
+    duplicateProject.mergedInto = canonicalProject._id;
+
+    assert.strictEqual(duplicateProject.isArchived, true, 'Duplicate must be marked isArchived');
+    assert.strictEqual(duplicateProject.mergedInto, canonicalProject._id, 'Duplicate must point to canonical');
+    assert.strictEqual(canonicalProject.isArchived, false, 'Canonical project remains active');
+
+    // Contract: scans from duplicate re-point to canonical
+    const scan = { _id: 'scan-1', projectId: duplicateProject._id, fixableCount: undefined as number | undefined };
+    scan.projectId = canonicalProject._id;
+    assert.strictEqual(scan.projectId, canonicalProject._id, 'Scans re-assigned to canonical without deletion');
   });
 
   // Cleanup

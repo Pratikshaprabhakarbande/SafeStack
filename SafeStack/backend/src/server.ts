@@ -4,11 +4,22 @@ import config from './config/environment';
 import connectDatabase from './config/database';
 import logger from './utils/logger';
 import { GeminiService } from './services/ai/geminiService';
+import { migrateDuplicateProjects } from './utils/migrateDuplicates';
 
 const startServer = async (): Promise<void> => {
   try {
     // Connect to MongoDB
     await connectDatabase();
+
+    // Run safe non-destructive deduplication migration (never deletes records)
+    try {
+      const migrationReport = await migrateDuplicateProjects();
+      if (migrationReport.duplicateGroupsFound > 0) {
+        logger.info('Deduplication migration completed', migrationReport);
+      }
+    } catch (migErr: any) {
+      logger.warn('Deduplication migration warning (non-fatal):', { error: migErr.message });
+    }
 
     // Start Express server
     app.listen(config.port, () => {

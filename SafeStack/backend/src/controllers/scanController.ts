@@ -74,6 +74,7 @@ export const getScanStatus = async (req: Request, res: Response, next: NextFunct
         highCount: scan.highCount,
         mediumCount: scan.mediumCount,
         lowCount: scan.lowCount,
+        fixableCount: scan.fixableCount || 0,
         errorMessage: scan.errorMessage,
       },
     });
@@ -94,6 +95,10 @@ export const getScanResults = async (req: Request, res: Response, next: NextFunc
     const vulnerabilities = await Vulnerability.find({ scanId: id })
       .sort({ severity: 1, createdAt: -1 });
 
+    const fixableCount = scan.fixableCount !== undefined && scan.fixableCount !== null
+      ? scan.fixableCount
+      : vulnerabilities.filter(v => v.hasFixAvailable).length;
+
     res.json({
       success: true,
       data: {
@@ -107,6 +112,7 @@ export const getScanResults = async (req: Request, res: Response, next: NextFunc
             high: scan.highCount,
             medium: scan.mediumCount,
             low: scan.lowCount,
+            fixable: fixableCount,
           },
         },
         vulnerabilities,
@@ -121,9 +127,49 @@ export const getProjectScans = async (req: Request, res: Response, next: NextFun
   try {
     const { projectId } = req.params;
 
-    const scans = await Scan.find({ projectId })
+    const project = await Project.findById(projectId).lean();
+    const projectIds: any[] = [projectId];
+
+    if (project && project.projectKey) {
+      const related = await Project.find({
+        userId: project.userId,
+        projectKey: project.projectKey,
+      }).select('_id').lean();
+      related.forEach(r => {
+        if (!projectIds.some(id => id.toString() === r._id.toString())) {
+          projectIds.push(r._id);
+        }
+      });
+    }
+
+    if (project && project.githubRepoId) {
+      const repoDups = await Project.find({
+        userId: project.userId,
+        githubRepoId: project.githubRepoId,
+      }).select('_id').lean();
+      repoDups.forEach(r => {
+        if (!projectIds.some(id => id.toString() === r._id.toString())) {
+          projectIds.push(r._id);
+        }
+      });
+    }
+
+    const normalizeScan = (s: any) => {
+      if (!s) return null;
+      const sObj = s.toObject ? s.toObject() : s;
+      return {
+        ...sObj,
+        fixableCount: (sObj.fixableCount !== undefined && sObj.fixableCount !== null)
+          ? sObj.fixableCount
+          : (sObj.status === 'completed' && sObj.vulnerableCount === 0 ? 0 : (sObj.fixableCount ?? 0)),
+      };
+    };
+
+    const rawScans = await Scan.find({ projectId: { $in: projectIds } })
       .sort({ createdAt: -1 })
-      .limit(10);
+      .limit(20);
+
+    const scans = rawScans.map(normalizeScan);
 
     res.json({
       success: true,
