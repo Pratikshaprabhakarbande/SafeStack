@@ -8,7 +8,9 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "lint": "eslint . --ext .ts",
-    "test": "ts-node --files tests/runAllTests.ts"
+    "test": "ts-node -T --files tests/runAllTests.ts",
+    "test:api": "ts-node -T --files tests/apiTests.ts",
+    "test:all": "ts-node -T --files tests/runAllTests.ts && ts-node -T --files tests/apiTests.ts"
   },
   "keywords": ["security", "vulnerability", "npm", "safestack"],
   "author": "SafeStack Team",

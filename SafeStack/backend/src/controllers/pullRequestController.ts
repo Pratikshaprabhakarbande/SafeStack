@@ -1,7 +1,10 @@
 import { Request, Response, NextFunction } from 'express';
 import PullRequest from '../models/PullRequest';
+import Fix from '../models/Fix';
+import Project from '../models/Project';
 import { PullRequestService } from '../services/project/pullRequestService';
 import { AppError } from '../middleware/errorHandler';
+import { assertProjectAccess } from '../utils/authUtils';
 
 export const createPullRequest = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -10,6 +13,14 @@ export const createPullRequest = async (req: Request, res: Response, next: NextF
     if (!fixId) {
       throw new AppError('fixId is required', 400, 'VALIDATION_ERROR');
     }
+
+    const fix = await Fix.findById(fixId);
+    if (!fix) {
+      throw new AppError('Fix record not found', 404, 'NOT_FOUND');
+    }
+
+    const project = await Project.findById(fix.projectId);
+    assertProjectAccess(project, req);
 
     const pr = await PullRequestService.createPullRequest({
       fixId,
@@ -36,6 +47,9 @@ export const getPullRequest = async (req: Request, res: Response, next: NextFunc
       throw new AppError('Pull request not found', 404, 'NOT_FOUND');
     }
 
+    const project = await Project.findById(pr.projectId);
+    assertProjectAccess(project, req);
+
     res.json({
       success: true,
       data: pr,
@@ -53,6 +67,11 @@ export const getPullRequestByFix = async (req: Request, res: Response, next: Nex
       .sort({ createdAt: -1 })
       .lean();
 
+    if (pr) {
+      const project = await Project.findById(pr.projectId);
+      assertProjectAccess(project, req);
+    }
+
     res.json({
       success: true,
       data: pr || null,
@@ -65,6 +84,9 @@ export const getPullRequestByFix = async (req: Request, res: Response, next: Nex
 export const getProjectPullRequests = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { projectId } = req.params;
+
+    const project = await Project.findById(projectId);
+    assertProjectAccess(project, req);
 
     const prs = await PullRequest.find({ projectId })
       .sort({ createdAt: -1 })

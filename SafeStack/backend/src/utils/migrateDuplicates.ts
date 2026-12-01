@@ -5,7 +5,12 @@ import Fix from '../models/Fix';
 import logger from './logger';
 import { computeProjectKey } from './projectIdentity';
 
+export interface MigrationOptions {
+  dryRun?: boolean;
+}
+
 export interface MigrationReport {
+  dryRun: boolean;
   scannedCount: number;
   duplicateGroupsFound: number;
   consolidatedProjectsCount: number;
@@ -18,14 +23,18 @@ export interface MigrationReport {
  * Safely and non-destructively consolidates duplicate project entries.
  * PRESERVES ALL HISTORICAL DATA. NEVER DELETES ANY RECORDS.
  *
+ * Supports dryRun mode to preview consolidation actions without writing to DB.
+ *
  * 1. Groups existing projects by their canonical identity key.
  * 2. Elects a canonical project (prioritizing existing scans and latest scan activity).
  * 3. Re-assigns all scans and fixes from duplicate project records to the canonical project.
  * 4. Flags duplicate project records as archived (isArchived=true, mergedInto=canonical._id).
  * 5. Backfills fixableCount for existing completed scans that lack it.
  */
-export async function migrateDuplicateProjects(): Promise<MigrationReport> {
+export async function migrateDuplicateProjects(options: MigrationOptions = {}): Promise<MigrationReport> {
+  const isDryRun = Boolean(options.dryRun);
   const report: MigrationReport = {
+    dryRun: isDryRun,
     scannedCount: 0,
     duplicateGroupsFound: 0,
     consolidatedProjectsCount: 0,
@@ -49,7 +58,9 @@ export async function migrateDuplicateProjects(): Promise<MigrationReport> {
           githubRepoId: project.githubRepoId,
           originalFilename: project.originalFilename,
         });
-        await project.save();
+        if (!isDryRun) {
+          await project.save();
+        }
       }
     }
 
@@ -108,50 +119,68 @@ export async function migrateDuplicateProjects(): Promise<MigrationReport> {
       const duplicates = scored.slice(1).map((s) => s.project);
 
       for (const dup of duplicates) {
-        // Carry over any githubRepoId from duplicate if canonical lacks it
-        if (!canonical.githubRepoId && dup.githubRepoId) {
-          canonical.githubRepoId = dup.githubRepoId;
-          await canonical.save();
+        if (isDryRun) {
+          const scanCount = await Scan.countDocuments({ projectId: dup._id });
+          const fixCount = await Fix.countDocuments({ projectId: dup._id });
+          report.reassignedScansCount += scanCount;
+          report.reassignedFixesCount += fixCount;
+          report.consolidatedProjectsCount++;
+
+          logger.info('[DRY-RUN] Duplicate project would be consolidated into canonical project', {
+            canonicalId: canonical._id,
+            duplicateId: dup._id,
+            groupKey,
+            scansToReassign: scanCount,
+            fixesToReassign: fixCount,
+          });
+        } else {
+          // Carry over any githubRepoId from duplicate if canonical lacks it
+          if (!canonical.githubRepoId && dup.githubRepoId) {
+            canonical.githubRepoId = dup.githubRepoId;
+            await canonical.save();
+          }
+
+          // Re-assign scans without deleting
+          const scanUpdate = await Scan.updateMany(
+            { projectId: dup._id },
+            { $set: { projectId: canonical._id } }
+          );
+          report.reassignedScansCount += scanUpdate.modifiedCount;
+
+          // Re-assign fixes without deleting
+          const fixUpdate = await Fix.updateMany(
+            { projectId: dup._id },
+            { $set: { projectId: canonical._id } }
+          );
+          report.reassignedFixesCount += fixUpdate.modifiedCount;
+
+          // Mark duplicate as archived (never delete)
+          dup.isArchived = true;
+          dup.mergedInto = canonical._id;
+          await dup.save();
+          report.consolidatedProjectsCount++;
+
+          logger.info('Duplicate project safely consolidated into canonical project', {
+            canonicalId: canonical._id,
+            duplicateId: dup._id,
+            groupKey,
+            reassignedScans: scanUpdate.modifiedCount,
+            reassignedFixes: fixUpdate.modifiedCount,
+          });
         }
-
-        // Re-assign scans without deleting
-        const scanUpdate = await Scan.updateMany(
-          { projectId: dup._id },
-          { $set: { projectId: canonical._id } }
-        );
-        report.reassignedScansCount += scanUpdate.modifiedCount;
-
-        // Re-assign fixes without deleting
-        const fixUpdate = await Fix.updateMany(
-          { projectId: dup._id },
-          { $set: { projectId: canonical._id } }
-        );
-        report.reassignedFixesCount += fixUpdate.modifiedCount;
-
-        // Mark duplicate as archived (never delete)
-        dup.isArchived = true;
-        dup.mergedInto = canonical._id;
-        await dup.save();
-        report.consolidatedProjectsCount++;
-
-        logger.info('Duplicate project safely consolidated into canonical project', {
-          canonicalId: canonical._id,
-          duplicateId: dup._id,
-          groupKey,
-          reassignedScans: scanUpdate.modifiedCount,
-          reassignedFixes: fixUpdate.modifiedCount,
-        });
       }
 
       // Update canonical project's latest scan timestamp
-      const latestScan = await Scan.findOne({ projectId: canonical._id })
-        .sort({ createdAt: -1 })
-        .lean();
+      if (!isDryRun) {
+        const latestScan = await Scan.findOne({ projectId: canonical._id })
+          .sort({ createdAt: -1 })
+          .lean();
 
-      if (latestScan) {
-        canonical.lastScanAt = latestScan.completedAt || latestScan.createdAt;
-        canonical.status = latestScan.status === 'completed' ? 'scanned' : canonical.status;
-        await canonical.save();
+        if (latestScan) {
+          canonical.lastScanAt = latestScan.completedAt || latestScan.createdAt;
+          canonical.status = latestScan.status === 'completed' ? 'scanned' : canonical.status;
+          await canonical.save();
+        }
       }
     }
 
@@ -162,16 +191,23 @@ export async function migrateDuplicateProjects(): Promise<MigrationReport> {
     });
 
     for (const scan of scansNeedingFixableCount) {
-      const fixableCount = await Vulnerability.countDocuments({
-        scanId: scan._id,
-        hasFixAvailable: true,
-      });
-      scan.fixableCount = fixableCount;
-      await scan.save();
+      if (!isDryRun) {
+        const fixableCount = await Vulnerability.countDocuments({
+          scanId: scan._id,
+          hasFixAvailable: true,
+        });
+        scan.fixableCount = fixableCount;
+        await scan.save();
+      }
       report.backfilledFixableScansCount++;
     }
 
-    logger.info('Duplicate migration and fixable backfill completed successfully', report);
+    logger.info(
+      isDryRun
+        ? '[DRY-RUN] Duplicate migration simulation completed'
+        : 'Duplicate migration and fixable backfill completed successfully',
+      report
+    );
     return report;
   } catch (err: any) {
     logger.error('Failed to migrate duplicate projects', { error: err.message });

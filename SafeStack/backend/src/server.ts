@@ -1,4 +1,5 @@
 /// <reference path="./types/modules.d.ts" />
+import mongoose from 'mongoose';
 import app from './app';
 import config from './config/environment';
 import connectDatabase from './config/database';
@@ -11,14 +12,35 @@ const startServer = async (): Promise<void> => {
     // Connect to MongoDB
     await connectDatabase();
 
-    // Run safe non-destructive deduplication migration (never deletes records)
-    try {
-      const migrationReport = await migrateDuplicateProjects();
-      if (migrationReport.duplicateGroupsFound > 0) {
-        logger.info('Deduplication migration completed', migrationReport);
+    // Run safe non-destructive deduplication migration if database connected
+    if (mongoose.connection.readyState === 1) {
+      try {
+        const migrationReport = await migrateDuplicateProjects();
+        if (migrationReport.duplicateGroupsFound > 0) {
+          logger.info('Deduplication migration completed', migrationReport);
+        }
+      } catch (migErr: any) {
+        logger.warn('Deduplication migration warning (non-fatal):', { error: migErr.message });
       }
-    } catch (migErr: any) {
-      logger.warn('Deduplication migration warning (non-fatal):', { error: migErr.message });
+    }
+
+    // Production security validation: ensure secrets are configured and high-entropy
+    if (config.nodeEnv === 'production') {
+      const insecureSecrets = [
+        'your-secret-key-change-in-production',
+        'your-refresh-secret',
+        'your-jwt-secret-key-replace-in-production',
+        'your-jwt-refresh-secret-replace-in-production',
+        'replace-with-a-secure-random-secret-key-32-chars-min',
+      ];
+      if (!config.jwt.secret || config.jwt.secret.length < 32 || insecureSecrets.includes(config.jwt.secret)) {
+        logger.error('CRITICAL SECURITY ERROR: JWT_SECRET must be configured with at least 32 characters in production. Aborting server start.');
+        process.exit(1);
+      }
+      if (!config.jwt.refreshSecret || config.jwt.refreshSecret.length < 32 || insecureSecrets.includes(config.jwt.refreshSecret)) {
+        logger.error('CRITICAL SECURITY ERROR: JWT_REFRESH_SECRET must be configured with at least 32 characters in production. Aborting server start.');
+        process.exit(1);
+      }
     }
 
     // Start Express server

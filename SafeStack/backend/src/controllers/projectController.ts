@@ -1,8 +1,12 @@
 import { Request, Response, NextFunction } from 'express';
+import fs from 'fs';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
+import logger from '../utils/logger';
 import Project from '../models/Project';
 import Scan from '../models/Scan';
+import Vulnerability from '../models/Vulnerability';
+import Fix from '../models/Fix';
 import { extractZipFile, findProjectRoot } from '../services/project/extractionService';
 import { GitHubService } from '../services/project/githubService';
 import { DependencyParser } from '../services/scanner/dependencyParser';
@@ -14,6 +18,8 @@ import {
   isGenericProjectName,
   getGitHubCandidateKeys,
 } from '../utils/projectIdentity';
+import { normalizeScan } from '../utils/scanUtils';
+import { assertProjectAccess } from '../utils/authUtils';
 
 export const uploadProject = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -25,9 +31,31 @@ export const uploadProject = async (req: Request, res: Response, next: NextFunct
 
     // Extract ZIP file into isolated working copy
     const extractPath = path.resolve(config.storage.workingDir, `upload-${uuidv4()}`);
-    const extractionResult = await extractZipFile(uploadPath, extractPath);
+    let extractionResult;
+    try {
+      extractionResult = await extractZipFile(uploadPath, extractPath);
+    } finally {
+      // Clean up uploaded temporary archive to prevent disk clutter
+      if (uploadPath && fs.existsSync(uploadPath)) {
+        try {
+          fs.unlinkSync(uploadPath);
+        } catch (cleanupErr: any) {
+          logger.warn('Failed to clean up temporary upload archive', { uploadPath, error: cleanupErr.message });
+        }
+      }
+    }
 
     if (!extractionResult.success) {
+      if (fs.existsSync(extractPath)) {
+        try {
+          fs.rmSync(extractPath, { recursive: true, force: true });
+        } catch (rmErr: any) {
+          logger.warn('Failed to clean up working extraction directory on failure', {
+            extractPath,
+            error: rmErr.message,
+          });
+        }
+      }
       throw new AppError(
         'Failed to extract ZIP file: ' + extractionResult.error,
         400,
@@ -36,6 +64,16 @@ export const uploadProject = async (req: Request, res: Response, next: NextFunct
     }
 
     if (!extractionResult.hasPackageJson) {
+      if (fs.existsSync(extractPath)) {
+        try {
+          fs.rmSync(extractPath, { recursive: true, force: true });
+        } catch (rmErr: any) {
+          logger.warn('Failed to clean up working extraction directory when package.json missing', {
+            extractPath,
+            error: rmErr.message,
+          });
+        }
+      }
       throw new AppError(
         'Invalid Node.js project: package.json not found in root or subdirectories',
         400,
@@ -49,7 +87,7 @@ export const uploadProject = async (req: Request, res: Response, next: NextFunct
     // Parse project info
     const projectInfo = DependencyParser.getProjectInfo(projectRoot);
     const projectName = projectInfo.name || originalname.replace(/\.zip$/i, '').trim();
-    const userId = (req as any).user?._id || '000000000000000000000000';
+    const userId = (req as any).user?.userId || (req as any).user?._id || '000000000000000000000000';
     const isGeneric = isGenericProjectName(projectName);
 
     const projectKey = computeProjectKey({
@@ -130,14 +168,20 @@ export const importGitHubProject = async (req: Request, res: Response, next: Nex
     const importResult = await GitHubService.importRepository(repoUrl, branch);
 
     if (!importResult.success) {
+      let statusCode = 400;
+      if (importResult.errorCode === 'AUTH_FAILED') statusCode = 401;
+      else if (importResult.errorCode === 'NOT_FOUND') statusCode = 404;
+      else if (importResult.errorCode === 'TIMEOUT') statusCode = 504;
+      else if (importResult.errorCode === 'CLONE_FAILED') statusCode = 502;
+
       throw new AppError(
-        `Failed to import GitHub repository: ${importResult.error}`,
-        400,
-        'GITHUB_IMPORT_FAILED'
+        importResult.error || 'Failed to import GitHub repository',
+        statusCode,
+        importResult.errorCode || 'GITHUB_IMPORT_FAILED'
       );
     }
 
-    const userId = (req as any).user?._id || '000000000000000000000000';
+    const userId = (req as any).user?.userId || (req as any).user?._id || '000000000000000000000000';
     const projectName = importResult.projectInfo.name || `${importResult.owner}/${importResult.repo}`;
     const githubRepoId = importResult.repoId;
     const projectKey = computeProjectKey({
@@ -218,7 +262,16 @@ export const importGitHubProject = async (req: Request, res: Response, next: Nex
 
 export const getProjects = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const rawProjects = await Project.find({ isArchived: { $ne: true } })
+    const currentUserId = ((req as any).user?.userId || (req as any).user?._id)?.toString();
+    const query: any = { isArchived: { $ne: true } };
+    if (currentUserId) {
+      query.$or = [{ userId: currentUserId }, { userId: '000000000000000000000000' }];
+    } else {
+      // Unauthenticated callers in demo mode only see public demo projects
+      query.userId = '000000000000000000000000';
+    }
+
+    const rawProjects = await Project.find(query)
       .sort({ createdAt: -1 })
       .limit(100)
       .lean();
@@ -248,15 +301,7 @@ export const getProjects = async (req: Request, res: Response, next: NextFunctio
 
     const projects = Array.from(uniqueProjectsMap.values());
 
-    const normalizeScan = (s: any) => {
-      if (!s) return null;
-      return {
-        ...s,
-        fixableCount: (s.fixableCount !== undefined && s.fixableCount !== null)
-          ? s.fixableCount
-          : (s.status === 'completed' && s.vulnerableCount === 0 ? 0 : (s.fixableCount ?? 0)),
-      };
-    };
+    // normalizeScan imported from '../utils/scanUtils'
 
     // Enrich each project with latest scan and historical scan metadata
     const enrichedProjects = await Promise.all(
@@ -330,9 +375,7 @@ export const getProject = async (req: Request, res: Response, next: NextFunction
     const { id } = req.params;
 
     const project = await Project.findById(id).lean();
-    if (!project) {
-      throw new AppError('Project not found', 404, 'NOT_FOUND');
-    }
+    assertProjectAccess(project, req);
 
     const relatedIds: any[] = [project._id];
     if (project.projectKey) {
@@ -358,15 +401,7 @@ export const getProject = async (req: Request, res: Response, next: NextFunction
       });
     }
 
-    const normalizeScan = (s: any) => {
-      if (!s) return null;
-      return {
-        ...s,
-        fixableCount: (s.fixableCount !== undefined && s.fixableCount !== null)
-          ? s.fixableCount
-          : (s.status === 'completed' && s.vulnerableCount === 0 ? 0 : (s.fixableCount ?? 0)),
-      };
-    };
+    // normalizeScan imported from '../utils/scanUtils'
 
     const rawScans = await Scan.find({ projectId: { $in: relatedIds } })
       .sort({ createdAt: -1 })
@@ -409,9 +444,7 @@ export const getProjectScanHistory = async (req: Request, res: Response, next: N
     const { id } = req.params;
 
     const project = await Project.findById(id).lean();
-    if (!project) {
-      throw new AppError('Project not found', 404, 'NOT_FOUND');
-    }
+    assertProjectAccess(project, req);
 
     const relatedIds: any[] = [project._id];
     if (project.projectKey) {
@@ -437,15 +470,7 @@ export const getProjectScanHistory = async (req: Request, res: Response, next: N
       });
     }
 
-    const normalizeScan = (s: any) => {
-      if (!s) return null;
-      return {
-        ...s,
-        fixableCount: (s.fixableCount !== undefined && s.fixableCount !== null)
-          ? s.fixableCount
-          : (s.status === 'completed' && s.vulnerableCount === 0 ? 0 : (s.fixableCount ?? 0)),
-      };
-    };
+    // normalizeScan imported from '../utils/scanUtils'
 
     const rawScans = await Scan.find({ projectId: { $in: relatedIds } })
       .sort({ createdAt: -1 })
@@ -467,14 +492,61 @@ export const deleteProject = async (req: Request, res: Response, next: NextFunct
   try {
     const { id } = req.params;
 
-    const project = await Project.findByIdAndDelete(id);
-    if (!project) {
-      throw new AppError('Project not found', 404, 'NOT_FOUND');
+    const project = await Project.findById(id);
+    assertProjectAccess(project, req);
+
+    // Cascade delete: remove associated scans, vulnerabilities, and fixes
+    const scans = await Scan.find({ projectId: id }).select('_id').lean();
+    const scanIds = scans.map(s => s._id);
+
+    // Safely clean up associated fix workspaces on disk
+    const fixes = await Fix.find({ projectId: id }).select('workingDir').lean();
+    for (const fix of fixes) {
+      if (fix.workingDir) {
+        try {
+          const resolvedWorking = path.resolve(fix.workingDir);
+          const allowedWorkingDir = path.resolve(config.storage.workingDir);
+          if (resolvedWorking.startsWith(allowedWorkingDir) && resolvedWorking !== allowedWorkingDir) {
+            if (fs.existsSync(resolvedWorking)) {
+              fs.rmSync(resolvedWorking, { recursive: true, force: true });
+            }
+          }
+        } catch {
+          // Non-critical cleanup error
+        }
+      }
     }
+
+    // Safely clean up project source directory on disk (with strict boundary validation)
+    if (project.uploadPath) {
+      try {
+        const resolvedPath = path.resolve(project.uploadPath);
+        const allowedUploadDir = path.resolve(config.storage.uploadDir);
+        const allowedWorkingDir = path.resolve(config.storage.workingDir);
+        if (
+          (resolvedPath.startsWith(allowedUploadDir) && resolvedPath !== allowedUploadDir) ||
+          (resolvedPath.startsWith(allowedWorkingDir) && resolvedPath !== allowedWorkingDir)
+        ) {
+          if (fs.existsSync(resolvedPath)) {
+            fs.rmSync(resolvedPath, { recursive: true, force: true });
+            logger.info('Cleaned up project files on disk', { projectId: id, path: resolvedPath });
+          }
+        }
+      } catch (cleanupErr: any) {
+        logger.warn('Failed to clean up project directory on disk', { projectId: id, error: cleanupErr.message });
+      }
+    }
+
+    if (scanIds.length > 0) {
+      await Vulnerability.deleteMany({ scanId: { $in: scanIds } });
+    }
+    await Fix.deleteMany({ projectId: id });
+    await Scan.deleteMany({ projectId: id });
+    await Project.findByIdAndDelete(id);
 
     res.json({
       success: true,
-      message: 'Project deleted successfully',
+      message: 'Project and associated data deleted successfully',
     });
   } catch (error) {
     next(error);
@@ -500,9 +572,7 @@ export const connectGitHubRepoToProject = async (req: Request, res: Response, ne
     }
 
     const project = await Project.findById(id);
-    if (!project) {
-      throw new AppError('Project not found', 404, 'NOT_FOUND');
-    }
+    assertProjectAccess(project, req);
 
     project.githubOwner = owner;
     project.githubRepo = repo;

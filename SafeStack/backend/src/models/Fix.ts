@@ -17,7 +17,9 @@ export interface IFix extends Document {
     | 'reverted'
     | 'failed'
     | 'unsafe_downgrade'
-    | 'manual_review_required';
+    | 'manual_review_required'
+    | 'blocked'
+    | 'cancelled';
   versionValidation?: {
     isValid: boolean;
     isDowngrade: boolean;
@@ -73,6 +75,8 @@ const fixSchema = new Schema<IFix>(
         'failed',
         'unsafe_downgrade',
         'manual_review_required',
+        'blocked',
+        'cancelled',
       ],
       default: 'queued',
     },

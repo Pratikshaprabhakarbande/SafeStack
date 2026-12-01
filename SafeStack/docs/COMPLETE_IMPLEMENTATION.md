@@ -324,24 +324,34 @@ SafeStack/
 
 ## 🚧 Known Limitations
 
-### Not Implemented (Out of Scope for V1)
-- ❌ User authentication (structure ready, not wired up)
-- ❌ GitHub App integration (requires GitHub App setup)
-- ❌ Automated fix engine (structure in place, not functional)
-- ❌ Docker-based testing (requires Docker setup)
-- ❌ Pull request creation (requires GitHub integration)
-- ❌ Fix branch isolation (requires git operations)
+### Version 1 Scope Boundaries
+- ⚠️ **Node.js projects only** — Python, Java, Go, and Rust ecosystems are not supported
+- ⚠️ **npm lockfiles only** — Yarn (`yarn.lock`) and pnpm (`pnpm-lock.yaml`) are not parsed
+- ⚠️ **Single vulnerability per fix** — Batch fixes are not supported
+- ⚠️ **No background job queue** — Scans and fixes execute inline; server restarts abort in-progress operations
+- ⚠️ **No WebSocket/SSE** — Frontend uses polling for progress updates (every 2–3 seconds)
+- ⚠️ **No scheduled scans** — Scans must be initiated manually by the user
+- ⚠️ **No email notifications** — Alerts display only in the web UI
+
+### Fully Implemented (Previously Planned)
+- ✅ User authentication (JWT-based registration, login, token refresh)
+- ✅ GitHub repository import and association
+- ✅ Safe fix engine with branch isolation (`safestack/security-fix-...`)
+- ✅ Docker-based isolated testing (with host-blocking safeguard)
+- ✅ Pull request creation via GitHub API
+- ✅ Mandatory re-scan verification before marking fixes as resolved
+- ✅ Webhook signature verification and replay protection
 
 ### Future Enhancements
-- User registration and login
-- GitHub repository connection
-- Automated dependency updates
-- Test execution in Docker
-- PR creation and management
-- Fix verification workflow
-- Multi-language support (Python, Java, etc.)
-- Scheduled scans
-- Email notifications
+- Multi-language support (Python, Java, Go, etc.)
+- Background job queue (Bull/BullMQ + Redis)
+- WebSocket/SSE real-time updates
+- Scheduled and CI-triggered scans
+- Email and Slack notifications
+- Admin dashboard and team management
+- Observability stack (OpenTelemetry, Prometheus)
+
+> For a comprehensive inventory, see [`docs/KNOWN_LIMITATIONS.md`](./docs/KNOWN_LIMITATIONS.md).
 
 ## 🐛 Troubleshooting
 

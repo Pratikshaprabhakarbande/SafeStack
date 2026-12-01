@@ -16,7 +16,7 @@ export interface TestRunResult {
   passedTests?: number;
   failedTests?: number;
   output: string;
-  executionEnvironment: 'docker' | 'host_fallback';
+  executionEnvironment: 'docker' | 'host_fallback' | 'docker_unavailable_blocked';
   installationOutput?: string;
   buildOutput?: string;
 }
@@ -128,54 +128,31 @@ export class TestRunnerService {
       return result;
     }
 
-    // Controlled local fallback with safety limits
-    logger.info('Test runner: running with controlled host fallback', { workingDir, testScript });
-
-    return new Promise<TestRunResult>((resolve) => {
-      exec(
-        'npm test',
-        {
-          cwd: workingDir,
-          timeout: TEST_TIMEOUT_MS,
-          maxBuffer: MAX_BUFFER,
-          env: {
-            ...process.env,
-            CI: 'true',
-            NODE_ENV: 'test',
-          },
-        },
-        async (error, stdout, stderr) => {
-          const duration = Date.now() - startTime;
-          const exitCode = error ? (error as any).code ?? 1 : 0;
-          const passed = exitCode === 0;
-          const combinedOutput = [stdout, stderr].filter(Boolean).join('\n');
-          const parsed = TestRunnerService.parseTestOutput(combinedOutput);
-
-          const result: TestRunResult = {
-            passed,
-            noTests: false,
-            exitCode,
-            stdout: TestRunnerService.truncateOutput(stdout || ''),
-            stderr: TestRunnerService.truncateOutput(stderr || ''),
-            duration,
-            output: TestRunnerService.truncateOutput(combinedOutput),
-            executionEnvironment: 'host_fallback',
-            ...parsed,
-          };
-
-          logger.info('Test runner: completed', {
-            workingDir,
-            passed,
-            exitCode,
-            duration,
-            executionEnvironment: result.executionEnvironment,
-          });
-
-          await TestRunnerService.saveTestRecord(result, fixId, projectId, 'npm test');
-          resolve(result);
-        }
-      );
+    // CRITICAL SECURITY ENFORCEMENT:
+    // If Docker daemon is unavailable, SafeStack strictly refuses to execute
+    // untrusted project scripts directly on the host machine.
+    logger.error('Test runner: execution BLOCKED — Docker isolation is unavailable', {
+      workingDir,
+      testScript,
     });
+
+    const refusalMessage =
+      'Security Exception: Docker isolation is unavailable. SafeStack refuses to execute untrusted project scripts directly on the host system. ' +
+      'To verify test compatibility safely, start Docker Desktop or ensure the Docker daemon socket is accessible.';
+
+    const result: TestRunResult = {
+      passed: false,
+      noTests: false,
+      exitCode: 1,
+      stdout: '',
+      stderr: refusalMessage,
+      duration: Date.now() - startTime,
+      output: refusalMessage,
+      executionEnvironment: 'docker_unavailable_blocked',
+    };
+
+    await this.saveTestRecord(result, fixId, projectId, 'npm test [BLOCKED: Docker unavailable]');
+    return result;
   }
 
   private static async saveTestRecord(

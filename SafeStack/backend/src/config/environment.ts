@@ -28,7 +28,7 @@ interface Config {
 
 const config: Config = {
   nodeEnv: process.env.NODE_ENV || 'development',
-  port: parseInt(process.env.PORT || '3000', 10),
+  port: parseInt(process.env.PORT || '3002', 10),
   mongodbUri: process.env.MONGODB_URI || 'mongodb://localhost:27017/safestack',
   jwt: {
     secret: process.env.JWT_SECRET || 'your-secret-key-change-in-production',
@@ -39,7 +39,7 @@ const config: Config = {
   frontendUrl: process.env.FRONTEND_URL || 'http://localhost:5173',
   rateLimit: {
     windowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS || '900000', 10),
-    maxRequests: parseInt(process.env.RATE_LIMIT_MAX_REQUESTS || '100', 10),
+    maxRequests: parseInt(process.env.RATE_LIMIT_MAX_REQUESTS || '1000', 10),
   },
   storage: {
     uploadDir: process.env.UPLOAD_DIR

@@ -291,7 +291,7 @@ export class FixService {
 
       // Step 7: Controlled update of package-lock.json (NEVER use npm audit fix --force)
       try {
-        await execAsync('npm install --package-lock-only', {
+        await execAsync('npm install --package-lock-only --ignore-scripts', {
           cwd: workingDir,
           timeout: 120000,
           maxBuffer: 5 * 1024 * 1024,
@@ -417,6 +417,20 @@ export class FixService {
           await Vulnerability.findByIdAndUpdate(vulnerability._id, { status: 'open' });
         }
       } else {
+        // If testing was blocked because Docker is offline, record explicit blocked status with actionable guidance
+        if (testResult.executionEnvironment === 'docker_unavailable_blocked') {
+          logger.warn('Fix: tests blocked due to Docker isolation unavailability', { fixId });
+
+          await Fix.findByIdAndUpdate(fixId, {
+            status: 'blocked',
+            hasCompatibilityIssue: false,
+            errorMessage: 'Docker Desktop is offline. SafeStack strictly enforces fail-closed container isolation and refused to execute untrusted project scripts directly on your host OS. Start Docker Desktop and click Retry Tests to verify compatibility.',
+          });
+
+          await Vulnerability.findByIdAndUpdate(vulnerability._id, { status: 'open' });
+          return;
+        }
+
         // Test failed -> Compatibility issue
         logger.warn('Fix: tests failed after update', { fixId, exitCode: testResult.exitCode });
 
@@ -505,7 +519,7 @@ export class FixService {
       fs.writeFileSync(packageJsonPath, JSON.stringify(packageJson, null, 2) + '\n', 'utf-8');
 
       try {
-        await execAsync('npm install --package-lock-only', {
+        await execAsync('npm install --package-lock-only --ignore-scripts', {
           cwd: fix.workingDir,
           timeout: 120000,
         });
@@ -570,7 +584,7 @@ export class FixService {
         fs.writeFileSync(packageJsonPath, JSON.stringify(packageJson, null, 2) + '\n', 'utf-8');
 
         try {
-          await execAsync('npm install --package-lock-only', { cwd: fix.workingDir });
+          await execAsync('npm install --package-lock-only --ignore-scripts', { cwd: fix.workingDir });
         } catch {
           // ignore
         }
@@ -594,7 +608,35 @@ export class FixService {
   }
 
   /**
+   * Cancel an in-flight or pending fix workflow cleanly.
+   */
+  static async cancelFix(fixId: string): Promise<boolean> {
+    const fix = await Fix.findById(fixId);
+    if (!fix) {
+      throw new Error('Fix record not found');
+    }
+
+    if (['completed', 'reverted', 'failed', 'cancelled'].includes(fix.status)) {
+      return true;
+    }
+
+    await Fix.findByIdAndUpdate(fixId, {
+      status: 'cancelled',
+      completedAt: new Date(),
+      errorMessage: 'Workflow cancelled by user.',
+    });
+
+    await Vulnerability.findByIdAndUpdate(fix.vulnerabilityId, {
+      status: 'open',
+    });
+
+    logger.info('Fix cancelled successfully by user', { fixId });
+    return true;
+  }
+
+  /**
    * Path resolution with path traversal security check.
+   * Ensures the resolved path is within the configured storage directories.
    */
   private static resolveProjectPath(project: any): string {
     if (!project.uploadPath) {
@@ -602,8 +644,11 @@ export class FixService {
     }
 
     const resolved = path.resolve(project.uploadPath);
-    if (resolved.includes('..')) {
-      throw new Error('Invalid project path: contains path traversal');
+    const allowedUploadDir = path.resolve(config.storage.uploadDir);
+    const allowedWorkingDir = path.resolve(config.storage.workingDir);
+
+    if (!resolved.startsWith(allowedUploadDir) && !resolved.startsWith(allowedWorkingDir)) {
+      throw new Error('Invalid project path: outside allowed storage directories');
     }
 
     return resolved;

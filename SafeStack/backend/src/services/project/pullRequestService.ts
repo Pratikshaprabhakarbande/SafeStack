@@ -74,6 +74,17 @@ export class PullRequestService {
     // Attempt real GitHub PR only when fully configured
     if (githubIntegrationConfigured && octokit && fix.workingDir) {
       try {
+        // Pre-flight permissions check
+        const permCheck = await GitHubService.checkRepoPermissions(
+          project.githubOwner!,
+          project.githubRepo!
+        );
+        if (!permCheck.canPush) {
+          throw new Error(
+            permCheck.error || 'Configured GitHub token lacks push permissions for this repository.'
+          );
+        }
+
         const git: SimpleGit = simpleGit(fix.workingDir);
 
         // Configure the authenticated remote in the isolated working copy.

@@ -49,14 +49,17 @@ export const FixWorkflowModal = ({
   const [creatingPR, setCreatingPR] = useState(false);
   const [showLogs, setShowLogs] = useState(false);
   const [showDiff, setShowDiff] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [cancelling, setCancelling] = useState(false);
   const [integrationStatus, setIntegrationStatus] = useState<{
     github: { configured: boolean; authenticated: boolean; login?: string; error?: string };
     gemini: { configured: boolean };
+    docker?: { available: boolean; status: string; guidance: string };
   } | null>(null);
 
   useEffect(() => {
     if (isOpen && vulnerability._id) {
-      // Fetch integration status so we can show meaningful GitHub status
+      // Fetch integration status so we can show meaningful GitHub & Docker status
       fixService.getIntegrationStatus().then((res) => {
         setIntegrationStatus(res.data);
       }).catch(() => {
@@ -80,20 +83,36 @@ export const FixWorkflowModal = ({
       setFixRecord(null);
       setPullRequest(null);
       setIntegrationStatus(null);
+      setElapsedSeconds(0);
     }
   }, [isOpen, vulnerability]);
 
+  const isFinished =
+    fixRecord?.status === 'completed' ||
+    fixRecord?.status === 'compatibility_issue' ||
+    fixRecord?.status === 'reverted' ||
+    fixRecord?.status === 'failed' ||
+    fixRecord?.status === 'manual_review_required' ||
+    fixRecord?.status === 'unsafe_downgrade' ||
+    fixRecord?.status === 'blocked' ||
+    fixRecord?.status === 'cancelled';
+
+  // Live elapsed timer for in-progress workflow
+  useEffect(() => {
+    let timer: any;
+    if (fixRecord && !isFinished) {
+      timer = setInterval(() => {
+        setElapsedSeconds((prev) => prev + 1);
+      }, 1000);
+    } else {
+      setElapsedSeconds(0);
+    }
+    return () => clearInterval(timer);
+  }, [fixRecord?.status, isFinished]);
+
   // Polling fix status while active
   useEffect(() => {
-    if (!fixId) return;
-
-    const isFinished =
-      fixRecord?.status === 'completed' ||
-      fixRecord?.status === 'compatibility_issue' ||
-      fixRecord?.status === 'reverted' ||
-      fixRecord?.status === 'failed';
-
-    if (isFinished) return;
+    if (!fixId || isFinished) return;
 
     const interval = setInterval(async () => {
       try {
@@ -108,7 +127,7 @@ export const FixWorkflowModal = ({
     }, 2000);
 
     return () => clearInterval(interval);
-  }, [fixId, fixRecord?.status, onFixCompleted]);
+  }, [fixId, isFinished, onFixCompleted]);
 
   if (!isOpen) return null;
 
@@ -125,6 +144,28 @@ export const FixWorkflowModal = ({
       toast.error(err.response?.data?.error?.message || 'Failed to start fix');
     } finally {
       setStarting(false);
+    }
+  };
+
+  const handleStartFreshFix = async () => {
+    setFixRecord(null);
+    setFixId(null);
+    setPullRequest(null);
+    await handleStartFix();
+  };
+
+  const handleCancelFix = async () => {
+    if (!fixId) return;
+    setCancelling(true);
+    try {
+      await fixService.cancelFix(fixId);
+      const res = await fixService.getFix(fixId);
+      setFixRecord(res.data);
+      toast('Fix workflow cancelled', { icon: '🛑' });
+    } catch (err: any) {
+      toast.error('Failed to cancel fix: ' + (err.response?.data?.error?.message || err.message));
+    } finally {
+      setCancelling(false);
     }
   };
 
@@ -255,6 +296,36 @@ export const FixWorkflowModal = ({
                 </div>
               </div>
 
+              {/* Docker Desktop Environment Status */}
+              <div
+                className={`p-3 rounded-lg border text-xs flex items-center justify-between ${
+                  integrationStatus?.docker?.available
+                    ? 'bg-green-50 border-green-200 text-green-900'
+                    : 'bg-amber-50 border-amber-200 text-amber-900'
+                }`}
+              >
+                <div className="flex items-center space-x-2">
+                  <span
+                    className={`w-2.5 h-2.5 rounded-full ${
+                      integrationStatus?.docker?.available ? 'bg-green-500' : 'bg-amber-500'
+                    }`}
+                  />
+                  <div>
+                    <span className="font-bold">
+                      Docker Isolation:{' '}
+                      {integrationStatus?.docker?.available
+                        ? 'Connected (Hardened Container Sandbox Ready)'
+                        : 'Offline (Host Safety Guard Active)'}
+                    </span>
+                    <p className="text-[11px] text-secondary-600 mt-0.5">
+                      {integrationStatus?.docker?.available
+                        ? 'Compatibility tests run safely inside isolated Docker containers.'
+                        : 'SafeStack enforces fail-closed isolation and blocks direct host test execution.'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
               {/* Workflow Roadmap */}
               <div className="space-y-2">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-secondary-600">
@@ -316,10 +387,37 @@ export const FixWorkflowModal = ({
                     {fixRecord.branchName}
                   </code>
                 </div>
-                <span className="capitalize font-semibold px-2 py-0.5 rounded bg-blue-200 text-blue-800">
-                  {fixRecord.status.replace(/_/g, ' ')}
-                </span>
+                <div className="flex items-center space-x-2">
+                  {!isFinished && (
+                    <span className="font-mono text-xs text-primary-700 bg-white/80 px-2 py-0.5 rounded border border-blue-200">
+                      ({elapsedSeconds}s)
+                    </span>
+                  )}
+                  <span className="capitalize font-semibold px-2 py-0.5 rounded bg-blue-200 text-blue-800">
+                    {fixRecord.status.replace(/_/g, ' ')}
+                  </span>
+                </div>
               </div>
+
+              {/* In-Flight Workflow Controls */}
+              {!isFinished && (
+                <div className="flex items-center justify-between bg-white border border-secondary-200 rounded-lg p-3 text-xs">
+                  <div className="flex items-center space-x-2 text-secondary-600">
+                    <Loader2 className="w-4 h-4 text-primary-600 animate-spin" />
+                    <span className="font-semibold text-secondary-800">
+                      Fix Workflow in Progress: {fixRecord.status.replace(/_/g, ' ')}... ({elapsedSeconds}s)
+                    </span>
+                  </div>
+                  <button
+                    onClick={handleCancelFix}
+                    disabled={cancelling}
+                    className="px-3 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded font-bold transition flex items-center space-x-1"
+                  >
+                    {cancelling ? <Loader2 className="w-3 h-3 animate-spin" /> : <X className="w-3 h-3" />}
+                    <span>Cancel Workflow</span>
+                  </button>
+                </div>
+              )}
 
               {/* Progress Stepper */}
               <div className="space-y-3 bg-secondary-50 border border-secondary-200 rounded-lg p-4">
@@ -457,12 +555,205 @@ export const FixWorkflowModal = ({
                 </div>
               )}
 
+              {/* Manual Review Required */}
+              {fixRecord.status === 'manual_review_required' && (
+                <div className="bg-amber-50 border-2 border-amber-300 rounded-lg p-4 space-y-3">
+                  <div className="flex items-start space-x-3">
+                    <AlertTriangle className="w-6 h-6 text-amber-600 flex-shrink-0" />
+                    <div>
+                      <h4 className="font-bold text-amber-900 text-sm">
+                        Manual Review Required
+                      </h4>
+                      <p className="text-xs text-amber-800 mt-1 leading-relaxed">
+                        {fixRecord.errorMessage ||
+                          'SafeStack paused automatic remediation. The re-scan or version validation indicated that the vulnerability cannot be resolved cleanly without manual package inspection.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 flex flex-wrap gap-2">
+                    <button
+                      onClick={handleRevert}
+                      disabled={reverting}
+                      className="px-3.5 py-2 bg-secondary-700 hover:bg-secondary-800 text-white rounded-lg text-xs font-bold transition flex items-center space-x-1.5"
+                    >
+                      {reverting ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      )}
+                      <span>Revert Fix</span>
+                    </button>
+
+                    {fixRecord.testOutput && (
+                      <button
+                        onClick={() => setShowLogs(!showLogs)}
+                        className="px-3.5 py-2 bg-white border border-secondary-300 text-secondary-700 hover:bg-secondary-100 rounded-lg text-xs font-semibold transition"
+                      >
+                        {showLogs ? 'Hide Failure Logs' : 'View Test Output'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Unsafe Downgrade Blocked */}
+              {fixRecord.status === 'unsafe_downgrade' && (
+                <div className="bg-red-50 border-2 border-red-300 rounded-lg p-4 space-y-3">
+                  <div className="flex items-start space-x-3">
+                    <AlertTriangle className="w-6 h-6 text-red-600 flex-shrink-0" />
+                    <div>
+                      <h4 className="font-bold text-red-900 text-sm">
+                        Unsafe Downgrade Blocked
+                      </h4>
+                      <p className="text-xs text-red-800 mt-1 leading-relaxed">
+                        {fixRecord.errorMessage ||
+                          'SafeStack detected that the recommended version is lower than the currently installed version. Automatic downgrades are strictly rejected to prevent breaking regressions.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 flex flex-wrap gap-2">
+                    <button
+                      onClick={handleRevert}
+                      disabled={reverting}
+                      className="px-3.5 py-2 bg-secondary-700 hover:bg-secondary-800 text-white rounded-lg text-xs font-bold transition flex items-center space-x-1.5"
+                    >
+                      {reverting ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      )}
+                      <span>Revert Workspace</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Container Isolation Blocked (Docker Offline) */}
+              {fixRecord.status === 'blocked' && (
+                <div className="bg-amber-50 border-2 border-amber-300 rounded-lg p-4 space-y-3">
+                  <div className="flex items-start space-x-3">
+                    <AlertTriangle className="w-6 h-6 text-amber-600 flex-shrink-0" />
+                    <div>
+                      <h4 className="font-bold text-amber-900 text-sm">
+                        Container Isolation Blocked: Docker Offline
+                      </h4>
+                      <p className="text-xs text-amber-800 mt-1 leading-relaxed">
+                        {fixRecord.errorMessage ||
+                          'Docker Desktop is offline. SafeStack strictly enforces fail-closed container isolation and refused to execute untrusted project scripts on your host OS. Start Docker Desktop and click Retry Tests to verify compatibility.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 flex flex-wrap gap-2">
+                    <button
+                      onClick={handleRetry}
+                      disabled={retrying}
+                      className="px-3.5 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-lg text-xs font-bold transition flex items-center space-x-1.5"
+                    >
+                      {retrying ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
+                      <span>Retry Tests (After Starting Docker)</span>
+                    </button>
+
+                    <button
+                      onClick={handleStartFreshFix}
+                      className="px-3.5 py-2 bg-green-600 hover:bg-green-700 text-white rounded-lg text-xs font-bold transition flex items-center space-x-1.5"
+                    >
+                      <Shield className="w-3.5 h-3.5" />
+                      <span>Start Fresh Fix</span>
+                    </button>
+
+                    <button
+                      onClick={handleRevert}
+                      disabled={reverting}
+                      className="px-3.5 py-2 bg-secondary-700 hover:bg-secondary-800 text-white rounded-lg text-xs font-bold transition flex items-center space-x-1.5"
+                    >
+                      {reverting ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      )}
+                      <span>Revert Workspace</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Execution Failed State */}
+              {fixRecord.status === 'failed' && (
+                <div className="bg-red-50 border-2 border-red-300 rounded-lg p-4 space-y-3">
+                  <div className="flex items-start space-x-3">
+                    <AlertTriangle className="w-6 h-6 text-red-600 flex-shrink-0" />
+                    <div>
+                      <h4 className="font-bold text-red-900 text-sm">
+                        Fix Execution Failed
+                      </h4>
+                      <p className="text-xs text-red-800 mt-1 leading-relaxed">
+                        {fixRecord.errorMessage ||
+                          'An unexpected error occurred while executing the remediation workflow in the isolated workspace.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 flex flex-wrap gap-2">
+                    <button
+                      onClick={handleStartFreshFix}
+                      className="px-3.5 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-lg text-xs font-bold transition flex items-center space-x-1.5"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Retry Automated Fix</span>
+                    </button>
+
+                    <button
+                      onClick={handleRevert}
+                      disabled={reverting}
+                      className="px-3.5 py-2 bg-secondary-700 hover:bg-secondary-800 text-white rounded-lg text-xs font-bold transition flex items-center space-x-1.5"
+                    >
+                      {reverting ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      )}
+                      <span>Revert Workspace</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Cancelled State */}
+              {fixRecord.status === 'cancelled' && (
+                <div className="bg-secondary-100 border border-secondary-300 rounded-lg p-4 space-y-3 text-center">
+                  <p className="text-sm font-semibold text-secondary-800">
+                    Fix workflow was cancelled by user. The original project remains untouched.
+                  </p>
+                  <button
+                    onClick={handleStartFreshFix}
+                    className="px-4 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-lg text-xs font-bold transition inline-flex items-center space-x-1.5"
+                  >
+                    <Shield className="w-3.5 h-3.5" />
+                    <span>Start New Fix</span>
+                  </button>
+                </div>
+              )}
+
               {/* Reverted state */}
               {fixRecord.status === 'reverted' && (
-                <div className="bg-secondary-100 border border-secondary-300 rounded-lg p-4 text-center">
+                <div className="bg-secondary-100 border border-secondary-300 rounded-lg p-4 text-center space-y-3">
                   <p className="text-sm font-semibold text-secondary-800">
                     Fix was safely reverted to original dependencies.
                   </p>
+                  <button
+                    onClick={handleStartFreshFix}
+                    className="px-4 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-lg text-xs font-bold transition inline-flex items-center space-x-1.5"
+                  >
+                    <Shield className="w-3.5 h-3.5" />
+                    <span>Start New Fix</span>
+                  </button>
                 </div>
               )}
 

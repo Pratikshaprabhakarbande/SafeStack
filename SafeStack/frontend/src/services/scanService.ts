@@ -1,8 +1,8 @@
 import api from './api';
 
 export const scanService = {
-  createScan: async (projectId: string) => {
-    const response = await api.post('/scans', { projectId });
+  createScan: async (projectId: string, fresh: boolean = false) => {
+    const response = await api.post('/scans', { projectId, fresh });
     return response.data;
   },
 

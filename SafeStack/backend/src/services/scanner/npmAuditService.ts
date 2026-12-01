@@ -1,10 +1,13 @@
 import { exec } from 'child_process';
 import { promisify } from 'util';
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
 import logger from '../../utils/logger';
 
 const execAsync = promisify(exec);
 
-interface NpmAuditResult {
+export interface NpmAuditResult {
   vulnerabilities: Record<string, any>;
   metadata: {
     vulnerabilities: {
@@ -17,18 +20,53 @@ interface NpmAuditResult {
   };
 }
 
+interface AuditCacheEntry {
+  result: NpmAuditResult;
+  timestamp: number;
+}
+
 export class NpmAuditService {
-  static async runAudit(projectPath: string): Promise<NpmAuditResult | null> {
+  // In-memory cache for npm audit results keyed by manifest SHA256
+  private static readonly auditCache = new Map<string, AuditCacheEntry>();
+  private static readonly CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
+
+  static clearCache(): void {
+    this.auditCache.clear();
+  }
+
+  static getCacheSize(): number {
+    return this.auditCache.size;
+  }
+
+  /**
+   * Run npm audit with caching and execution timeout.
+   */
+  static async runAudit(projectPath: string, options: { bypassCache?: boolean } = {}): Promise<NpmAuditResult | null> {
+    const cacheKey = this.computeManifestHash(projectPath);
+    if (cacheKey && !options.bypassCache) {
+      const cached = this.auditCache.get(cacheKey);
+      if (cached && Date.now() - cached.timestamp < this.CACHE_TTL_MS) {
+        logger.info('npm audit resolved from manifest cache', { projectPath, cacheKey: cacheKey.substring(0, 12) });
+        return cached.result;
+      }
+    }
+
     try {
       logger.info('Running npm audit', { projectPath });
 
-      // Run npm audit with JSON output
-      const { stdout } = await execAsync('npm audit --json', {
+      // Run npm audit with JSON output and a 15-second timeout to prevent hanging
+      const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+      const { stdout } = await execAsync(`${npmBin} audit --json`, {
         cwd: projectPath,
         maxBuffer: 10 * 1024 * 1024, // 10MB buffer
+        timeout: 15000,
       });
 
       const result: NpmAuditResult = JSON.parse(stdout);
+
+      if (cacheKey) {
+        this.auditCache.set(cacheKey, { result, timestamp: Date.now() });
+      }
 
       logger.info('npm audit completed', {
         projectPath,
@@ -41,6 +79,9 @@ export class NpmAuditService {
       if (error.stdout) {
         try {
           const result: NpmAuditResult = JSON.parse(error.stdout);
+          if (cacheKey) {
+            this.auditCache.set(cacheKey, { result, timestamp: Date.now() });
+          }
           logger.info('npm audit completed with vulnerabilities', {
             projectPath,
             totalVulnerabilities: result.metadata?.vulnerabilities?.total || 0,
@@ -54,12 +95,29 @@ export class NpmAuditService {
         }
       }
 
-      logger.error('npm audit failed', {
+      logger.error('npm audit failed or timed out', {
         projectPath,
         error: error.message,
       });
       return null;
     }
+  }
+
+  private static computeManifestHash(projectPath: string): string | null {
+    try {
+      const lockPath = path.join(projectPath, 'package-lock.json');
+      const pkgPath = path.join(projectPath, 'package.json');
+      let data: Buffer | null = null;
+      if (fs.existsSync(lockPath)) {
+        data = fs.readFileSync(lockPath);
+      } else if (fs.existsSync(pkgPath)) {
+        data = fs.readFileSync(pkgPath);
+      }
+      if (data) {
+        return crypto.createHash('sha256').update(data).digest('hex');
+      }
+    } catch {}
+    return null;
   }
 
   static parseVulnerabilities(auditResult: NpmAuditResult): Array<{
@@ -75,6 +133,9 @@ export class NpmAuditService {
     cwe?: string[];
     cvssScore?: number;
     url?: string;
+    isSemVerMajor?: boolean;
+    fixViaParent?: string;
+    isDirect?: boolean;
   }> {
     const vulnerabilities: any[] = [];
 
@@ -84,9 +145,17 @@ export class NpmAuditService {
 
     Object.entries(auditResult.vulnerabilities).forEach(([packageName, vulnData]: [string, any]) => {
       let recommendedVersion: string | undefined;
+      let isSemVerMajor = false;
+      let fixViaParent: string | undefined;
 
       if (typeof vulnData.fixAvailable === 'object' && vulnData.fixAvailable !== null) {
-        recommendedVersion = vulnData.fixAvailable.version;
+        isSemVerMajor = Boolean(vulnData.fixAvailable.isSemVerMajor);
+        if (!vulnData.fixAvailable.name || vulnData.fixAvailable.name === packageName) {
+          recommendedVersion = vulnData.fixAvailable.version;
+        } else {
+          // npm audit recommends updating a parent package rather than this transitive package directly
+          fixViaParent = `${vulnData.fixAvailable.name}@${vulnData.fixAvailable.version}`;
+        }
       } else if (vulnData.fixAvailable === true) {
         recommendedVersion = undefined; // Will be resolved during aggregation or semver check
       }
@@ -130,6 +199,9 @@ export class NpmAuditService {
               cwe: Array.isArray(via.cwe) ? via.cwe : [],
               cvssScore: via.cvss?.score ? Number(via.cvss.score) : undefined,
               url: via.url,
+              isSemVerMajor,
+              fixViaParent,
+              isDirect: typeof vulnData.isDirect === 'boolean' ? vulnData.isDirect : undefined,
             });
           }
         });

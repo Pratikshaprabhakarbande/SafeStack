@@ -26,6 +26,13 @@ export const GENERIC_PROJECT_NAMES = new Set([
   'main',
   'source',
   'src',
+  'dist',
+  'build',
+  'example',
+  'examples',
+  'template',
+  'sample',
+  'samples',
 ]);
 
 export function isGenericProjectName(name?: string): boolean {

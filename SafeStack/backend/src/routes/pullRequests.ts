@@ -1,7 +1,9 @@
 import { Router } from 'express';
+import { optionalJWT } from '../middleware/auth';
 import * as pullRequestController from '../controllers/pullRequestController';
 
 const router = Router();
+router.use(optionalJWT);
 
 router.post('/', pullRequestController.createPullRequest);
 router.get('/:id', pullRequestController.getPullRequest);

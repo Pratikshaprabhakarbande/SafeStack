@@ -12,8 +12,16 @@ export interface IScan extends Document {
   highCount: number;
   mediumCount: number;
   lowCount: number;
+  fixableCount: number;
   npmAuditResults?: any;
   osvResults?: any;
+  currentStage?: string;
+  isPartial?: boolean;
+  warnings?: string[];
+  providers?: {
+    npmAudit?: { status: 'completed' | 'failed' | 'skipped'; durationMs?: number; error?: string };
+    osv?: { status: 'completed' | 'failed' | 'degraded' | 'cached'; durationMs?: number; error?: string };
+  };
   errorMessage?: string;
   errorStack?: string;
   createdAt: Date;
@@ -41,8 +49,13 @@ const scanSchema = new Schema<IScan>(
     highCount: { type: Number, default: 0 },
     mediumCount: { type: Number, default: 0 },
     lowCount: { type: Number, default: 0 },
+    fixableCount: { type: Number, default: 0 },
     npmAuditResults: Schema.Types.Mixed,
     osvResults: Schema.Types.Mixed,
+    currentStage: { type: String, default: 'Queued' },
+    isPartial: { type: Boolean, default: false },
+    warnings: { type: [String], default: [] },
+    providers: Schema.Types.Mixed,
     errorMessage: String,
     errorStack: String,
   },

@@ -1,4 +1,7 @@
-# SafeStack Phase 1 - Installation & Setup Guide
+# SafeStack Installation & Setup Guide
+
+> [!NOTE]
+> For the comprehensive, full-platform setup and development guide covering all Phase 1–11 services and testing commands, please refer to [**SETUP_GUIDE.md**](./SETUP_GUIDE.md).
 
 ## Prerequisites
 
@@ -260,7 +263,7 @@ taskkill /PID <PID> /F
 lsof -ti:3000 | xargs kill -9
 
 # Or change port in backend/.env
-PORT=3001
+PORT=3002
 ```
 
 ### Frontend Not Loading

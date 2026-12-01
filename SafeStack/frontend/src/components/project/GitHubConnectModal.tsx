@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Github, X, Loader2, GitBranch, Shield, ArrowRight } from 'lucide-react';
+import { useState, useRef, useEffect } from 'react';
+import { Github, X, Loader2, GitBranch, Shield, ArrowRight, AlertCircle, StopCircle } from 'lucide-react';
 import { projectService } from '../../services/projectService';
 import toast from 'react-hot-toast';
 
@@ -41,8 +41,40 @@ export const GitHubConnectModal = ({
   const [repoUrl, setRepoUrl] = useState('');
   const [branch, setBranch] = useState('main');
   const [loading, setLoading] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [importPhase, setImportPhase] = useState<'idle' | 'validating' | 'importing' | 'extracting' | 'starting_scan'>('idle');
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const timerRef = useRef<any>(null);
+
+  useEffect(() => {
+    if (loading) {
+      setElapsedSeconds(0);
+      timerRef.current = setInterval(() => {
+        setElapsedSeconds((prev) => prev + 1);
+      }, 1000);
+    } else {
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+    }
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current);
+    };
+  }, [loading]);
 
   if (!isOpen) return null;
+
+  const handleCancel = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setLoading(false);
+    setImportPhase('idle');
+    toast('Repository import cancelled', { icon: '🛑' });
+  };
 
   const handleImport = async (urlToUse?: string, branchToUse?: string) => {
     const finalUrl = (urlToUse || repoUrl).trim();
@@ -54,17 +86,60 @@ export const GitHubConnectModal = ({
     }
 
     setLoading(true);
+    setImportPhase('validating');
+    setErrorMessage(null);
+    abortControllerRef.current = new AbortController();
+
     try {
-      toast('Cloning repository into isolated workspace...', { icon: '⏳' });
-      const result = await projectService.importGitHubRepo(finalUrl, finalBranch);
-      toast.success('Repository imported successfully!');
+      // Step 1: Validating URL
+      await new Promise((r) => setTimeout(r, 200));
+      setImportPhase('importing');
+
+      // Step 2: Triggering Shallow Clone with cancellation signal
+      const importPromise = projectService.importGitHubRepo(
+        finalUrl,
+        finalBranch,
+        abortControllerRef.current.signal
+      );
+      
+      // Step 3: Transition to extracting dependencies when clone is running
+      const extractTimer = setTimeout(() => {
+        setImportPhase('extracting');
+      }, 1800);
+
+      const result = await importPromise;
+      clearTimeout(extractTimer);
+
+      // Step 4: Starting security scan transition
+      setImportPhase('starting_scan');
+      toast.success('Repository imported successfully! Initiating security scan...');
+      await new Promise((r) => setTimeout(r, 400));
+
       onClose();
       onImportComplete(result.data.projectId);
     } catch (error: any) {
-      const msg = error.response?.data?.error?.message || error.message || 'Failed to import repository';
+      if (error.name === 'CanceledError' || error.code === 'ERR_CANCELED') {
+        return; // Handled by handleCancel
+      }
+
+      let msg = error.response?.data?.error?.message;
+
+      if (!msg) {
+        if (error.code === 'ERR_NETWORK' || error.message?.includes('Network Error')) {
+          msg = 'Unable to reach SafeStack backend. Please ensure the backend is running and reachable.';
+        } else if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
+          msg = 'Repository clone timed out. SafeStack enforces a 45s limit to prevent infinite hangs on large repositories.';
+        } else {
+          msg = error.message || 'Failed to import repository';
+        }
+      }
+
+      setErrorMessage(msg);
       toast.error(msg);
     } finally {
       setLoading(false);
+      setImportPhase('idle');
+      abortControllerRef.current = null;
     }
   };
 
@@ -95,6 +170,16 @@ export const GitHubConnectModal = ({
 
         {/* Content */}
         <div className="p-6 space-y-6">
+          {errorMessage && (
+            <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg flex items-start space-x-3 text-sm text-red-700 animate-fadeIn">
+              <AlertCircle className="w-5 h-5 text-red-500 shrink-0 mt-0.5" />
+              <div className="flex-1">
+                <p className="font-semibold text-red-800">Import Failed</p>
+                <p className="text-red-700 mt-0.5 leading-relaxed">{errorMessage}</p>
+              </div>
+            </div>
+          )}
+
           <div className="space-y-4">
             <div>
               <label className="block text-sm font-semibold text-secondary-800 mb-1">
@@ -130,12 +215,17 @@ export const GitHubConnectModal = ({
             <button
               onClick={() => handleImport()}
               disabled={loading || !repoUrl.trim()}
-              className="w-full py-3 bg-primary-600 hover:bg-primary-700 text-white rounded-lg font-semibold transition disabled:opacity-50 flex items-center justify-center space-x-2"
+              className="w-full py-3 bg-primary-600 hover:bg-primary-700 text-white rounded-lg font-semibold transition disabled:opacity-50 flex items-center justify-center space-x-2 shadow-sm"
             >
               {loading ? (
                 <>
-                  <Loader2 className="w-5 h-5 animate-spin" />
-                  <span>Cloning into isolated workspace...</span>
+                  <Loader2 className="w-5 h-5 animate-spin text-white" />
+                  <span className="font-medium">
+                    {importPhase === 'validating' && `Validating Repository URL… (${elapsedSeconds}s)`}
+                    {importPhase === 'importing' && `Importing Repository (Shallow Clone)… (${elapsedSeconds}s)`}
+                    {importPhase === 'extracting' && `Extracting Dependencies & Manifests… (${elapsedSeconds}s)`}
+                    {importPhase === 'starting_scan' && `Initiating Security Scan… (${elapsedSeconds}s)`}
+                  </span>
                 </>
               ) : (
                 <>
@@ -144,6 +234,17 @@ export const GitHubConnectModal = ({
                 </>
               )}
             </button>
+
+            {loading && (
+              <button
+                type="button"
+                onClick={handleCancel}
+                className="w-full py-2 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg text-xs font-semibold transition flex items-center justify-center space-x-1.5"
+              >
+                <StopCircle className="w-4 h-4 text-red-600" />
+                <span>Cancel Clone & Import</span>
+              </button>
+            )}
           </div>
 
           {/* Quick Demo Repositories */}
