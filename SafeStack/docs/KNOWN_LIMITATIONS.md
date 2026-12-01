@@ -31,7 +31,7 @@
 | **GitHub repo clone** | ✅ Yes — public repos via `simple-git` | N/A | Authenticated private repos require `GITHUB_TOKEN` |
 | **GitHub branch push + PR creation** | ⚠️ Controlled Preview verified | ✅ Yes — simulated PR objects in tests | Live PR creation requires a valid `GITHUB_TOKEN` with `repo` scope against an authorized remote repository |
 | **GitHub webhook verification** | ✅ Yes — HMAC-SHA256 + replay defense | N/A | `crypto.timingSafeEqual` tested in automated suite |
-| **Docker container test runner** | ✅ Yes — verified live with Docker Desktop (`node:18-alpine`) | ✅ Yes — offline host blocking tested | Untrusted tests run inside hardened container (`--network=none`, `--security-opt=no-new-privileges`, 512MB RAM cap) |
+| **Docker container test runner** | ✅ Yes — verified live with Docker Desktop (`node:22-alpine` LTS) | ✅ Yes — offline host blocking tested | Untrusted tests run inside hardened container (`--network=none`, `--security-opt=no-new-privileges`, 512MB RAM cap) |
 
 ### Honest Assessment:
 - **GitHub PR creation** has been verified with branch isolation, commit verification, and preview generation. **Live pushing to remote GitHub has not been performed without explicit user approval**, and the current test credential returned `401 Bad credentials`.

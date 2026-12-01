@@ -15,7 +15,7 @@ This document provides a transparent, empirical breakdown of SafeStack's integra
 | **GitHub Repo Clone** | **Verified Real** | Local Git execution via `simple-git` | Clones public repos and authenticated private repos via token | Fails gracefully if repository unreachable |
 | **GitHub PR Creation** | **Verified Preview & Safeguard** | Local Git branch isolation + PR preview generator | Prepares branch and preview; pushes when token has `repo` write permissions | Preview generated safely; remote write prevented without explicit approval |
 | **GitHub Webhooks** | **Verified Real** | Crypto verification with `crypto.timingSafeEqual` | Validates live HMAC-SHA256 signatures and delivery UUIDs | Rejects invalid signatures with `401 Unauthorized` |
-| **Docker Test Runner** | **Verified Real & Hardened** | Live container execution (`node:18-alpine`) + offline host blocker | Runs tests in isolated container with `--network=none`, dropped capabilities, memory/CPU caps | **Blocks host test execution** (`docker_unavailable_blocked`) |
+| **Docker Test Runner** | **Verified Real & Hardened** | Live container execution (`node:22-alpine` LTS) + offline host blocker | Runs tests in isolated container with `--network=none`, dropped capabilities, memory/CPU caps | **Blocks host test execution** (`docker_unavailable_blocked`) |
 
 ---
 
@@ -35,7 +35,7 @@ This document provides a transparent, empirical breakdown of SafeStack's integra
 - **Evidence**: Branch isolation and PR generation verified in automated tests (`runAllTests.ts`) and end-to-end fix verification (`phase17_e2e_fix_verification.ts`).
 
 ### 2.3 Docker Isolated Container Runner (`DockerService` & `TestRunnerService`)
-- **Real Service State**: Spawns ephemeral containers using `node:18-alpine` with strict security constraints (`--security-opt=no-new-privileges`, `--cap-drop=ALL`, `--memory=512m`, `--cpus=1.0`, `--pids-limit=100`, `--network=none`). Verified operational with Docker Desktop in Phases 16 and 17.
+- **Real Service State**: Spawns ephemeral containers using `node:22-alpine` LTS (`DOCKER_NODE_IMAGE` configurable) with strict security constraints (`--security-opt=no-new-privileges`, `--cap-drop=ALL`, `--memory=512m`, `--cpus=1.0`, `--pids-limit=100`, `--network=none`). Verified operational with Docker Desktop.
 - **Requirement**: Requires Docker Desktop or the Linux `dockerd` daemon to be running.
 - **Host Protection Safeguard**: If the Docker daemon is offline or stopped, SafeStack **strictly halts** rather than falling back to running untrusted project test scripts on the developer's host machine.
 - **Evidence**: Live container execution and host blockage verified in automated tests and Phase 16/17 verification reports.

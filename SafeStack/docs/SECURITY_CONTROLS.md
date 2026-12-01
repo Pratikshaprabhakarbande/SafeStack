@@ -41,7 +41,7 @@ SafeStack operates under the assumption that:
 - **Lockfile Hygiene**: All dependency lockfile regeneration on the host executes with the `--ignore-scripts` flag, preventing malicious lifecycle scripts from executing during dependency resolution.
 
 ### Control 6: Isolated Container Runner Constraints
-- **Base Image**: `node:18-alpine` with minimal tooling.
+- **Base Image**: `node:22-alpine` (supported LTS) with minimal tooling (`DOCKER_NODE_IMAGE` configurable).
 - **Non-Root Execution**: Runs under unprivileged user `safestack` (UID 1000).
 - **Resource Limits**:
   - Memory: Capped at 512 MB (`--memory=512m`).

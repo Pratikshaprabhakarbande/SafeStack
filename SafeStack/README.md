@@ -77,7 +77,7 @@ SafeStack solves this by pairing transparent AI-assisted vulnerability explanati
   - Rejects unsafe downgrades and invalid versions.
   - Controlled lockfile regeneration (strictly avoids `npm audit fix --force`).
 - **Isolated Compatibility Testing:**
-  - Hardened Docker container execution (`node:18-alpine`) with dropped capabilities (`--cap-drop=ALL`), non-root execution (`--security-opt=no-new-privileges`), memory limit (512MB), CPU limit (1.0), PID limits, and network isolation (`--network=none`).
+  - Hardened Docker container execution (`node:22-alpine` LTS, configurable via `DOCKER_NODE_IMAGE`) with dropped capabilities (`--cap-drop=ALL`), non-root execution (`--security-opt=no-new-privileges`), memory limit (512MB), CPU limit (1.0), PID limits, and network isolation (`--network=none`).
   - Automatic named-pipe discovery on Windows (`//./pipe/dockerDesktopLinuxEngine` and `//./pipe/docker_engine`).
   - **Fail-Closed Host Safeguard:** If Docker Desktop is inactive, untrusted project test code is strictly BLOCKED on the host (`docker_unavailable_blocked`), and lockfiles regenerate with `--ignore-scripts`.
 - **Failed Fix Resolution:**
@@ -121,7 +121,7 @@ Exhaustive guides and technical specifications are available in the [`docs/`](./
 | **Security & Scanning** | `npm audit --json`, OSV REST API, Helmet.js, Express Rate Limit |
 | **Git & GitHub** | `simple-git`, `@octokit/rest` |
 | **AI / ML** | Google Gemini API (`@google/generative-ai`) with deterministic fallback |
-| **Testing & Isolation** | Hardened Docker container runner (`node:18-alpine`), `dockerode`, ts-node test suite |
+| **Testing & Isolation** | Hardened Docker container runner (`node:22-alpine` LTS), `dockerode`, ts-node test suite |
 
 ---
 
@@ -248,7 +248,7 @@ Follow this 5-minute walkthrough to demonstrate SafeStack end-to-end with zero r
    - Click **AI Explain** on any finding to view both the **Technical Explanation** and **Simple Explanation**, plus explicit source attribution (`gemini` or `deterministic_fallback`).
 5. **Run Isolated Automated Safe Fix (Requires Docker Desktop):**
    - Verify the **Apply Safe Fix** action appears only for `eligible_auto_fix` findings.
-   - Launch the workflow modal, click **Apply Safe Automated Fix**, and observe live progress stages: isolated workspace creation, `safestack/security-fix-...` branch creation, `--ignore-scripts` lockfile update, hardened `node:18-alpine` container compatibility test (`--network=none`, `--cap-drop=ALL`), and Before/After re-scan delta.
+   - Launch the workflow modal, click **Apply Safe Automated Fix**, and observe live progress stages: isolated workspace creation, `safestack/security-fix-...` branch creation, `--ignore-scripts` lockfile update, hardened `node:22-alpine` LTS container compatibility test (`--network=none`, `--cap-drop=ALL`), and Before/After re-scan delta.
 6. **Review Genuine PR Preview (Zero Auto-Merge):**
    - Open **Create Pull Request** to inspect the complete Git diff, branch target (`safestack/security-fix-... -> main`), and verification summary. Pushing remotely requires valid `GITHUB_TOKEN` credentials and explicit confirmation.
 

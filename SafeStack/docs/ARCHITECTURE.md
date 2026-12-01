@@ -83,7 +83,7 @@ SafeStack is an AI-powered software supply-chain security platform designed to d
   - `ScannerService`: Dual-scanner aggregation engine combining `npm audit --json` with the Google Open Source Vulnerabilities (`OSV`) REST API.
   - `GeminiService`: Formats structured prompts to return standardized 7-section security explanations. Features an offline deterministic rule-based fallback when the API key is not configured.
   - `FixService`: Coordinates isolated sandbox copies in `storage/working/fix-<uuid>`, checks for unsafe downgrades, updates dependency constraints, executes lockfile regenerations, and enforces mandatory re-scanning.
-  - `DockerService` & `TestRunnerService`: Dispatches untrusted project test suites into isolated `safestack-test-runner` Docker containers (`node:18-alpine`) with strict resource, memory (512MB), CPU (1.0 core), and network restrictions. **Strict Security Gate**: If Docker is unavailable, untrusted project execution is strictly blocked.
+  - `DockerService` & `TestRunnerService`: Dispatches untrusted project test suites into isolated `safestack-test-runner` Docker containers (`node:22-alpine` LTS, configurable via `DOCKER_NODE_IMAGE`) with strict resource, memory (512MB), CPU (1.0 core), and network restrictions. **Strict Security Gate**: If Docker is unavailable, untrusted project execution is strictly blocked.
   - `PullRequestService`: Pushes fix branches (`safestack/security-fix-...`) to origin and opens GitHub Pull Requests using authenticated GitHub App or Personal Access Tokens (`@octokit/rest`).
 
 ### 2.3 Storage Subsystem (`storage/`)

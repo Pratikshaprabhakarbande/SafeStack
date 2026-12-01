@@ -165,7 +165,7 @@ export class DockerService {
   static async runInContainer(
     workingDir: string,
     command: string = 'npm test',
-    image: string = 'node:18-alpine',
+    image: string = process.env.DOCKER_NODE_IMAGE || 'node:22-alpine',
     timeoutMs: number = 300000
   ): Promise<DockerExecutionResult> {
     const startTime = Date.now();

@@ -54,11 +54,14 @@ export const getIntegrationStatus = async (_req: Request, res: Response) => {
       }
     } catch (err: any) {
       githubAuthenticated = false;
-      githubAuthError = err.message?.includes('401')
-        ? 'Invalid or expired GitHub token'
-        : err.message?.includes('403')
-        ? 'GitHub token lacks required permissions'
-        : 'GitHub authentication failed';
+      const status = err?.status || err?.response?.status;
+      const msg = String(err?.message || '');
+      githubAuthError =
+        status === 401 || msg.includes('401') || msg.includes('Bad credentials')
+          ? 'Invalid or expired GitHub token (HTTP 401)'
+          : status === 403 || msg.includes('403')
+          ? 'GitHub token lacks required permissions (HTTP 403)'
+          : 'GitHub authentication failed';
     }
   }
 
