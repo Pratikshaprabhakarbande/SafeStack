@@ -26,6 +26,7 @@ import { Tooltip } from '../components/common/Tooltip';
 import { ProjectListSkeleton, VulnerabilityListSkeleton } from '../components/common/Skeleton';
 import { QuickGuideModal } from '../components/common/QuickGuideModal';
 import { SecurityScoreGauge } from '../components/common/SecurityScoreGauge';
+import { SafeMarkdown } from '../components/common/SafeMarkdown';
 import { scanService } from '../services/scanService';
 import { projectService } from '../services/projectService';
 import { fixService } from '../services/fixService';
@@ -203,7 +204,14 @@ export const Dashboard = () => {
       setVulnerabilities((prev) =>
         prev.map((v) =>
           v._id === vulnId
-            ? { ...v, aiExplanation: res.data.explanation, aiExplanationGenerated: true }
+            ? {
+                ...v,
+                aiExplanation: res.data.explanation,
+                aiExplanationStructured: res.data.structured,
+                aiExplanationSource: res.data.source,
+                aiExplanationModel: res.data.model,
+                aiExplanationGenerated: true,
+              }
             : v
         )
       );
@@ -550,13 +558,13 @@ export const Dashboard = () => {
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                             <div className="flex items-center space-x-3">
                               <span
-                                className={`px-2.5 py-0.5 rounded-full text-xs font-bold uppercase tracking-wider ${vuln.severity === 'critical'
-                                  ? 'bg-red-100 text-red-800'
+                                className={`px-2.5 py-0.5 rounded-full text-xs font-bold uppercase tracking-wider border ${vuln.severity === 'critical'
+                                  ? 'bg-red-100 text-red-900 border-red-200'
                                   : vuln.severity === 'high'
-                                    ? 'bg-orange-100 text-orange-800'
+                                    ? 'bg-orange-100 text-orange-900 border-orange-200'
                                     : vuln.severity === 'medium'
-                                      ? 'bg-yellow-100 text-yellow-800'
-                                      : 'bg-blue-100 text-blue-800'
+                                      ? 'bg-amber-100 text-amber-900 border-amber-200'
+                                      : 'bg-sky-100 text-sky-900 border-sky-200'
                                   }`}
                               >
                                 {vuln.severity}
@@ -640,12 +648,42 @@ export const Dashboard = () => {
                           <p className="text-xs text-secondary-600 line-clamp-2">{vuln.title || vuln.description}</p>
 
                           {vuln.aiExplanation && (
-                            <div className="bg-indigo-50/50 border border-indigo-100 rounded-md p-2.5 text-xs text-indigo-900 leading-relaxed">
-                              <span className="font-bold flex items-center mb-0.5 text-indigo-800">
-                                <Sparkles className="w-3.5 h-3.5 text-yellow-600 mr-1" />
-                                AI Plain-English Explanation:
-                              </span>
-                              {vuln.aiExplanation.slice(0, 220)}...
+                            <div className="rounded-lg border border-indigo-200/80 bg-gradient-to-br from-indigo-50/60 to-slate-50 p-3.5 text-xs space-y-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-bold flex items-center text-indigo-950">
+                                  <Sparkles className="w-3.5 h-3.5 text-amber-500 mr-1.5" aria-hidden="true" />
+                                  <span>
+                                    {vuln.aiExplanationSource === 'gemini_ai'
+                                      ? `Gemini AI (${vuln.aiExplanationModel || 'AI'})`
+                                      : 'Deterministic Security Analysis'}
+                                  </span>
+                                </span>
+                                <Link
+                                  to={`/vulnerability/${vuln._id}`}
+                                  className="text-primary-700 hover:text-primary-800 font-bold underline underline-offset-2"
+                                >
+                                  Full Dual-Layer Breakdown →
+                                </Link>
+                              </div>
+
+                              {vuln.aiExplanationStructured ? (
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                                  <div className="bg-white/90 border border-slate-200 rounded-md p-2.5">
+                                    <span className="block text-[10px] font-bold uppercase tracking-wider text-indigo-700 mb-1">
+                                      Technical Brief
+                                    </span>
+                                    <SafeMarkdown content={vuln.aiExplanationStructured.technicalSummary} />
+                                  </div>
+                                  <div className="bg-white/90 border border-emerald-200 rounded-md p-2.5">
+                                    <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-700 mb-1">
+                                      Simple Plain-English
+                                    </span>
+                                    <SafeMarkdown content={vuln.aiExplanationStructured.simpleSummary} />
+                                  </div>
+                                </div>
+                              ) : (
+                                <SafeMarkdown content={vuln.aiExplanation.split('\n').slice(0, 4).join('\n')} />
+                              )}
                             </div>
                           )}
                         </div>

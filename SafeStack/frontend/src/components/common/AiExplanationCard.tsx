@@ -1,105 +1,110 @@
+import { useState } from 'react';
 import {
-  AlertTriangle, Brain, Package, Target, Wrench,
-  FlaskConical, ShieldCheck, AlertOctagon, ArrowRight,
+  AlertTriangle,
+  Brain,
+  Package,
+  Target,
+  Wrench,
+  ShieldCheck,
+  ArrowRight,
+  ChevronDown,
+  ChevronUp,
+  Cpu,
+  Lightbulb,
+  Sparkles,
+  ListChecks,
 } from 'lucide-react';
+import { SafeMarkdown } from './SafeMarkdown';
+
+export interface StructuredVulnerabilityExplanation {
+  source: 'gemini_ai' | 'deterministic_fallback';
+  sourceLabel?: string;
+  model?: string;
+  fallbackReason?: string;
+  technicalSummary: string;
+  simpleSummary: string;
+  whatWentWrong: string;
+  whyDangerous: string;
+  affectedPackage: string;
+  installedVersion: string;
+  patchedVersion?: string;
+  remediationSteps: string[];
+  fixEligibility: string;
+  executionStatus: string;
+  generatedAt?: string;
+}
 
 interface AiExplanationCardProps {
   explanation: string;
+  structured?: StructuredVulnerabilityExplanation | null;
+  source?: 'gemini_ai' | 'deterministic_fallback';
+  model?: string;
   severity: string;
   packageName: string;
   currentVersion: string;
   recommendedVersion?: string;
+  hasFixAvailable?: boolean;
+  fixEligibility?: string;
+  executionStatus?: string;
 }
 
-interface Section {
-  icon: any;
+interface ParsedMarkdownSection {
+  key: string;
   title: string;
   content: string;
-  color: string;
-  bgColor: string;
-  borderColor: string;
 }
 
-const SECTION_MAP: Record<string, Omit<Section, 'content'>> = {
-  'what happened': {
-    icon: AlertTriangle, title: 'What Happened?', color: 'text-red-600',
-    bgColor: 'bg-red-50', borderColor: 'border-red-200',
-  },
-  'why it matters': {
-    icon: Brain, title: 'Why It Matters', color: 'text-violet-600',
-    bgColor: 'bg-violet-50', borderColor: 'border-violet-200',
-  },
-  'why does it matter': {
-    icon: Brain, title: 'Why It Matters', color: 'text-violet-600',
-    bgColor: 'bg-violet-50', borderColor: 'border-violet-200',
-  },
-  'affected package': {
-    icon: Package, title: 'Affected Package', color: 'text-amber-600',
-    bgColor: 'bg-amber-50', borderColor: 'border-amber-200',
-  },
-  'recommended version': {
-    icon: Target, title: 'Recommended Version', color: 'text-emerald-600',
-    bgColor: 'bg-emerald-50', borderColor: 'border-emerald-200',
-  },
-  'recommended': {
-    icon: Target, title: 'Recommended Version', color: 'text-emerald-600',
-    bgColor: 'bg-emerald-50', borderColor: 'border-emerald-200',
-  },
-  'safestack recommendation': {
-    icon: Wrench, title: 'SafeStack Recommendation', color: 'text-indigo-600',
-    bgColor: 'bg-indigo-50', borderColor: 'border-indigo-200',
-  },
-  'what will safestack test': {
-    icon: FlaskConical, title: 'What SafeStack Will Test', color: 'text-cyan-600',
-    bgColor: 'bg-cyan-50', borderColor: 'border-cyan-200',
-  },
-  'what safestack will test': {
-    icon: FlaskConical, title: 'What SafeStack Will Test', color: 'text-cyan-600',
-    bgColor: 'bg-cyan-50', borderColor: 'border-cyan-200',
-  },
-  'safety guarantee': {
-    icon: ShieldCheck, title: 'Safety Guarantee', color: 'text-emerald-600',
-    bgColor: 'bg-emerald-50', borderColor: 'border-emerald-200',
-  },
-  'what could go wrong': {
-    icon: AlertOctagon, title: 'What Could Go Wrong', color: 'text-orange-600',
-    bgColor: 'bg-orange-50', borderColor: 'border-orange-200',
-  },
-  'what happens next': {
-    icon: ArrowRight, title: 'What Happens Next', color: 'text-sky-600',
-    bgColor: 'bg-sky-50', borderColor: 'border-sky-200',
-  },
-};
+const LEGACY_SECTION_KEYS = [
+  'technical explanation',
+  'simple human-readable explanation',
+  'what went wrong',
+  'why it matters',
+  'affected package',
+  'recommended version',
+  'remediation guidance',
+  'safestack recommendation',
+  'safestack status',
+  'what safestack will test',
+  'safety guarantee',
+];
 
-function parseSections(text: string): Section[] {
-  const sections: Section[] = [];
-  // Split by emoji headers or markdown-style headers
-  const lines = text.split('\n');
+function parseMarkdownSections(text: string): {
+  noteLine?: string;
+  sections: Map<string, ParsedMarkdownSection>;
+} {
+  const sections = new Map<string, ParsedMarkdownSection>();
+  let noteLine: string | undefined;
   let currentKey = '';
+  let currentTitle = '';
   let currentContent: string[] = [];
 
-  for (const line of lines) {
-    const trimmed = line.trim();
+  for (const raw of text.split(/\r?\n/)) {
+    const trimmed = raw.trim();
     if (!trimmed) continue;
 
-    // Match section headers like "🔴 What happened?" or "🧠 Why it matters" or "## What happened"
-    const headerMatch = trimmed.match(/^(?:[🔴🧠📦🎯🛠🧪🔐⚠️✅#]+\s*)+(.+?)[?？]*$/u);
+    if (trimmed.startsWith('>')) {
+      const cleaned = trimmed.replace(/^>\s*(\[![A-Z]+\])?\s*/i, '').trim();
+      if (cleaned) noteLine = noteLine ? `${noteLine} ${cleaned}` : cleaned;
+      continue;
+    }
+
+    const headerMatch = trimmed.match(/^(?:[🔬💡🔴🧠📦🎯🛠🧪🔐⚠️✅#]+\s*)+(.+?)[?？]*$/u);
     if (headerMatch) {
       const headerText = headerMatch[1].trim().replace(/[*#]/g, '').toLowerCase();
-      // Check if this matches a known section
-      const matchedKey = Object.keys(SECTION_MAP).find(
-        (k) => headerText.includes(k) || k.includes(headerText.substring(0, 8))
+      const matchedKey = LEGACY_SECTION_KEYS.find(
+        (k) => headerText.includes(k) || k.includes(headerText.substring(0, 12))
       );
 
       if (matchedKey) {
-        // Save previous section
         if (currentKey && currentContent.length > 0) {
-          const meta = SECTION_MAP[currentKey];
-          if (meta) {
-            sections.push({ ...meta, content: currentContent.join('\n').trim() });
-          }
+          sections.set(currentKey, {
+            key: currentKey,
+            title: currentTitle,
+            content: currentContent.join('\n').trim(),
+          });
         }
         currentKey = matchedKey;
+        currentTitle = headerMatch[1].trim().replace(/[*#]/g, '');
         currentContent = [];
         continue;
       }
@@ -108,86 +113,265 @@ function parseSections(text: string): Section[] {
     currentContent.push(trimmed);
   }
 
-  // Save last section
   if (currentKey && currentContent.length > 0) {
-    const meta = SECTION_MAP[currentKey];
-    if (meta) {
-      sections.push({ ...meta, content: currentContent.join('\n').trim() });
-    }
+    sections.set(currentKey, {
+      key: currentKey,
+      title: currentTitle,
+      content: currentContent.join('\n').trim(),
+    });
   }
 
-  return sections;
+  return { noteLine, sections };
 }
 
-const severityGradients: Record<string, string> = {
-  critical: 'from-red-600 to-rose-600',
-  high: 'from-orange-500 to-amber-500',
-  medium: 'from-yellow-500 to-amber-500',
-  low: 'from-sky-500 to-blue-500',
+const severityHeaderStyles: Record<string, string> = {
+  critical: 'from-red-700 via-red-600 to-rose-700',
+  high: 'from-orange-600 via-orange-500 to-amber-600',
+  medium: 'from-amber-600 via-yellow-600 to-amber-500',
+  low: 'from-sky-600 via-blue-600 to-indigo-600',
 };
+
+function formatEligibilityDisplay(fixEligibility?: string, hasFixAvailable?: boolean): string {
+  if (hasFixAvailable || fixEligibility === 'auto_fixable') return 'Automated Safe Fix Eligible';
+  if (fixEligibility === 'breaking_change') return 'Manual Review Required (Breaking Major Change)';
+  if (fixEligibility === 'manual_review_required') return 'Manual Review Required (Transitive Dependency)';
+  return 'No Upstream Patch Available';
+}
+
+function formatExecutionDisplay(status?: string): string {
+  if (status === 'fixed') return 'Resolved & Verified';
+  if (status === 'fixing') return 'Fix Pipeline Running';
+  if (status === 'ignored') return 'Ignored by Reviewer';
+  return 'Open (Not Remediated)';
+}
 
 export const AiExplanationCard = ({
   explanation,
+  structured,
+  source,
+  model,
   severity,
   packageName,
   currentVersion,
   recommendedVersion,
+  hasFixAvailable,
+  fixEligibility,
+  executionStatus,
 }: AiExplanationCardProps) => {
-  const sections = parseSections(explanation);
-  const hasSections = sections.length > 0;
+  const [expanded, setExpanded] = useState(false);
+
+  const parsedFallback = !structured ? parseMarkdownSections(explanation || '') : null;
+
+  const isGeminiSource =
+    structured?.source === 'gemini_ai' ||
+    source === 'gemini_ai' ||
+    (parsedFallback?.noteLine?.toLowerCase().includes('generated by gemini') ?? false);
+
+  const sourceTitle = isGeminiSource
+    ? `Gemini AI${structured?.model || model ? ` (${structured?.model || model})` : ''}`
+    : 'Deterministic Advisory Engine';
+
+  const fallbackDetail =
+    structured?.fallbackReason ||
+    (parsedFallback?.noteLine && !isGeminiSource ? parsedFallback.noteLine : undefined);
+
+  const technicalText =
+    structured?.technicalSummary ||
+    parsedFallback?.sections.get('technical explanation')?.content ||
+    parsedFallback?.sections.get('what went wrong')?.content ||
+    `${packageName}@${currentVersion} has a ${severity.toUpperCase()} vulnerability documented in security advisories.`;
+
+  const simpleText =
+    structured?.simpleSummary ||
+    parsedFallback?.sections.get('simple human-readable explanation')?.content ||
+    parsedFallback?.sections.get('why it matters')?.content ||
+    `This installed dependency version contains a security flaw that should be reviewed${recommendedVersion ? ` and updated to ${recommendedVersion}` : ''}.`;
+
+  const whatWentWrong =
+    structured?.whatWentWrong ||
+    parsedFallback?.sections.get('what went wrong')?.content ||
+    technicalText;
+
+  const whyDangerous =
+    structured?.whyDangerous ||
+    parsedFallback?.sections.get('why it matters')?.content ||
+    simpleText;
+
+  const verifiedPatchedVersion =
+    structured?.patchedVersion ||
+    (recommendedVersion && recommendedVersion !== 'latest' && recommendedVersion !== 'latest safe version'
+      ? recommendedVersion
+      : undefined);
+
+  const remediationSteps: string[] =
+    structured?.remediationSteps && structured.remediationSteps.length > 0
+      ? structured.remediationSteps
+      : parsedFallback?.sections.get('remediation guidance')?.content
+      ? parsedFallback.sections
+          .get('remediation guidance')!
+          .content.split(/\r?\n/)
+          .map((l) => l.replace(/^\d+\.\s*/, '').trim())
+          .filter(Boolean)
+      : [
+          verifiedPatchedVersion && hasFixAvailable
+            ? `Apply Safe Fix in SafeStack to upgrade ${packageName} from ${currentVersion} to ${verifiedPatchedVersion} on an isolated fix branch.`
+            : `Inspect dependency usage of ${packageName}@${currentVersion} before applying manual updates.`,
+          'Verify compatibility tests pass inside isolated Docker execution and confirm re-scan clearance before merging.',
+        ];
+
+  const eligibilityLabel =
+    structured?.fixEligibility || formatEligibilityDisplay(fixEligibility, hasFixAvailable);
+  const executionLabel = structured?.executionStatus || formatExecutionDisplay(executionStatus);
 
   return (
-    <div className="space-y-4 animate-fade-in-up">
-      {/* Header card */}
-      <div className={`bg-gradient-to-r ${severityGradients[severity] || severityGradients.low} rounded-2xl p-5 text-white`}>
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center space-x-2 text-sm font-bold uppercase tracking-wider opacity-90">
-            <Brain className="w-5 h-5" />
-            <span>SafeStack AI Security Analysis</span>
+    <div className="space-y-4">
+      {/* Summary Header & Explicit Source Attribution */}
+      <div
+        className={`bg-gradient-to-r ${severityHeaderStyles[severity] || severityHeaderStyles.low} rounded-xl p-5 text-white shadow-sm`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div className="flex items-center space-x-2 text-xs font-bold uppercase tracking-wider">
+            {isGeminiSource ? (
+              <Sparkles className="w-4 h-4 text-yellow-200" />
+            ) : (
+              <Cpu className="w-4 h-4 text-white/90" />
+            )}
+            <span>Source: {sourceTitle}</span>
           </div>
-          <span className="px-3 py-1 rounded-full bg-white/20 text-xs font-extrabold uppercase">
-            {severity}
+          <span className="px-2.5 py-0.5 rounded-full bg-black/20 border border-white/25 text-xs font-bold uppercase tracking-wide">
+            {severity} Severity
           </span>
         </div>
-        <div className="flex items-center space-x-3 text-lg font-bold">
-          <code className="bg-white/15 px-3 py-1 rounded-lg">{packageName}@{currentVersion}</code>
-          {recommendedVersion && (
+
+        <div className="flex flex-wrap items-center gap-2.5 text-sm sm:text-base font-bold">
+          <code className="bg-black/20 px-2.5 py-1 rounded-md font-mono">
+            {packageName}@{currentVersion}
+          </code>
+          {verifiedPatchedVersion ? (
             <>
-              <ArrowRight className="w-5 h-5 opacity-70" />
-              <code className="bg-white/25 px-3 py-1 rounded-lg font-extrabold">{recommendedVersion}</code>
+              <ArrowRight className="w-4 h-4 opacity-85" aria-hidden="true" />
+              <code className="bg-white text-slate-900 px-2.5 py-1 rounded-md font-mono font-extrabold">
+                Patched: {verifiedPatchedVersion}
+              </code>
             </>
+          ) : (
+            <span className="text-xs font-medium bg-black/20 px-2.5 py-1 rounded-md">
+              No verified upstream patch released
+            </span>
           )}
+        </div>
+
+        {!isGeminiSource && fallbackDetail && (
+          <p className="mt-2.5 text-xs text-white/90 bg-black/15 rounded-md px-3 py-1.5 leading-snug">
+            {fallbackDetail}
+          </p>
+        )}
+      </div>
+
+      {/* Dual-Layer Concise Explanations (Always Visible) */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {/* Technical Explanation */}
+        <section
+          aria-label="Technical Security Explanation"
+          className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 space-y-2"
+        >
+          <div className="flex items-center space-x-2 text-slate-900">
+            <Brain className="w-4 h-4 text-indigo-600 flex-shrink-0" aria-hidden="true" />
+            <h3 className="text-xs font-bold uppercase tracking-wider text-indigo-900">
+              Technical Security Explanation
+            </h3>
+          </div>
+          <SafeMarkdown content={technicalText} />
+        </section>
+
+        {/* Simple Human-Readable Explanation */}
+        <section
+          aria-label="Simple Human-Readable Explanation"
+          className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 space-y-2"
+        >
+          <div className="flex items-center space-x-2 text-emerald-950">
+            <Lightbulb className="w-4 h-4 text-emerald-600 flex-shrink-0" aria-hidden="true" />
+            <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-900">
+              Simple Plain-English Explanation
+            </h3>
+          </div>
+          <SafeMarkdown content={simpleText} />
+        </section>
+      </div>
+
+      {/* Package Status, Eligibility & Execution Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+        <div className="flex items-center space-x-2.5 rounded-lg border border-secondary-200 bg-white px-3.5 py-2.5">
+          <Package className="w-4 h-4 text-secondary-500 flex-shrink-0" aria-hidden="true" />
+          <div>
+            <span className="font-semibold text-secondary-500 block">SafeStack Fix Eligibility</span>
+            <span className="font-bold text-secondary-900">{eligibilityLabel}</span>
+          </div>
+        </div>
+        <div className="flex items-center space-x-2.5 rounded-lg border border-secondary-200 bg-white px-3.5 py-2.5">
+          <Target className="w-4 h-4 text-primary-600 flex-shrink-0" aria-hidden="true" />
+          <div>
+            <span className="font-semibold text-secondary-500 block">Execution Status</span>
+            <span className="font-bold text-secondary-900">{executionLabel}</span>
+          </div>
         </div>
       </div>
 
-      {/* Section cards */}
-      {hasSections ? (
-        <div className="grid gap-3 stagger-children">
-          {sections.map((section, i) => {
-            const Icon = section.icon;
-            return (
-              <div key={i} className={`ai-section ${section.bgColor} ${section.borderColor}`}>
-                <div className="flex items-center space-x-2 mb-2">
-                  <Icon className={`w-5 h-5 ${section.color}`} />
-                  <h4 className="font-bold text-slate-900 text-sm">{section.title}</h4>
-                </div>
-                <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">
-                  {section.content}
-                </p>
+      {/* Expandable Deep-Dive Details */}
+      <div className="border border-secondary-200 rounded-xl bg-white overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setExpanded((prev) => !prev)}
+          aria-expanded={expanded}
+          className="w-full px-4 py-3 flex items-center justify-between text-left bg-secondary-50/70 hover:bg-secondary-100/70 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+        >
+          <span className="text-xs font-bold uppercase tracking-wider text-secondary-800 flex items-center space-x-2">
+            <ListChecks className="w-4 h-4 text-primary-600" aria-hidden="true" />
+            <span>{expanded ? 'Hide Detailed Breakdown & Remediation Steps' : 'Show Detailed Breakdown & Remediation Steps'}</span>
+          </span>
+          {expanded ? (
+            <ChevronUp className="w-4 h-4 text-secondary-500" aria-hidden="true" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-secondary-500" aria-hidden="true" />
+          )}
+        </button>
+
+        {expanded && (
+          <div className="p-4 space-y-4 border-t border-secondary-200">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="rounded-lg bg-red-50/70 border border-red-200 p-3.5 space-y-1.5">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-red-900 flex items-center space-x-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-red-600" aria-hidden="true" />
+                  <span>What Went Wrong?</span>
+                </h4>
+                <SafeMarkdown content={whatWentWrong} />
               </div>
-            );
-          })}
-        </div>
-      ) : (
-        /* Fallback: render raw text in a formatted card */
-        <div className="bg-slate-50 border border-slate-200 rounded-xl p-5">
-          <div className="prose prose-sm max-w-none text-slate-700">
-            {explanation.split('\n').map((line, idx) => (
-              <p key={idx} className="mb-2 leading-relaxed">{line}</p>
-            ))}
+
+              <div className="rounded-lg bg-amber-50/70 border border-amber-200 p-3.5 space-y-1.5">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-amber-900 flex items-center space-x-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
+                  <span>Why Is It Dangerous?</span>
+                </h4>
+                <SafeMarkdown content={whyDangerous} />
+              </div>
+            </div>
+
+            <div className="rounded-lg bg-indigo-50/50 border border-indigo-200 p-3.5 space-y-2">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-indigo-900 flex items-center space-x-1.5">
+                <Wrench className="w-3.5 h-3.5 text-indigo-600" aria-hidden="true" />
+                <span>Step-by-Step Remediation Guidance</span>
+              </h4>
+              <ol className="list-decimal pl-5 space-y-1.5 text-sm text-slate-700">
+                {remediationSteps.map((step, i) => (
+                  <li key={i}>
+                    <SafeMarkdown content={step} />
+                  </li>
+                ))}
+              </ol>
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 };

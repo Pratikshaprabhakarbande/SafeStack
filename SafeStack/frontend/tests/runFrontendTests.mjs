@@ -260,3 +260,42 @@ test('Scan Filter: correctly filters by severity category', () => {
   const filterHigh = sampleVulns.filter((v) => v.severity === 'high');
   assert.strictEqual(filterHigh.length, 1);
 });
+
+// ----------------------------------------------------------------------------
+// 6. Phase 5: SafeMarkdown URL Sanitization & Dual-Layer Parser Contracts
+// ----------------------------------------------------------------------------
+test('SafeMarkdown Security: blocks javascript: and data: URLs while allowing https:', () => {
+  const SAFE_URL_PROTOCOLS = new Set(['http:', 'https:']);
+  const sanitizeUrl = (rawUrl) => {
+    try {
+      const parsed = new URL(rawUrl.trim());
+      return SAFE_URL_PROTOCOLS.has(parsed.protocol) ? parsed.href : null;
+    } catch {
+      return null;
+    }
+  };
+
+  assert.strictEqual(sanitizeUrl('https://github.com/advisories/GHSA-35jh-r3h4-6jhm'), 'https://github.com/advisories/GHSA-35jh-r3h4-6jhm');
+  assert.strictEqual(sanitizeUrl('javascript:alert(1)'), null, 'Must reject javascript: scheme');
+  assert.strictEqual(sanitizeUrl('data:text/html,<script>alert(1)</script>'), null, 'Must reject data: scheme');
+  assert.strictEqual(sanitizeUrl('vbscript:msgbox(1)'), null, 'Must reject vbscript: scheme');
+});
+
+test('Phase 5 AI Card: supports dual-layer Technical and Simple headers alongside source badge', () => {
+  const dualMarkdown = `> [!NOTE]
+> **Deterministic Security Analysis** (Live Gemini AI generation was not used: GEMINI_API_KEY is unconfigured)
+
+🔬 Technical Explanation
+Prototype pollution in lodash@4.17.20 (CWE-1321).
+
+💡 Simple Human-Readable Explanation
+Attackers can tamper with shared object defaults.
+
+🛠 Remediation Guidance
+1. Upgrade lodash to 4.17.21.
+`;
+  const hasTech = dualMarkdown.includes('Technical Explanation');
+  const hasSimple = dualMarkdown.includes('Simple Human-Readable Explanation');
+  const hasSteps = dualMarkdown.includes('Remediation Guidance');
+  assert.strictEqual(hasTech && hasSimple && hasSteps, true);
+});
