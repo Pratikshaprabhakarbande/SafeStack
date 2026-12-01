@@ -17,10 +17,10 @@ SafeStack utilizes lightweight, native test runners to avoid framework bloat and
 
 | Test Suite | Working Directory | Command | Test Count | Expected Exit Code |
 | :--- | :--- | :--- | :--- | :--- |
-| **Backend Unit / Regression** | `backend/` | `npm test` | 36 passed / 0 failed | `0` |
-| **Backend HTTP API** | `backend/` | `npm run test:api` | 16 passed / 0 failed | `0` |
-| **Backend Combined Suite** | `backend/` | `npm run test:all` | 52 passed / 0 failed | `0` |
-| **Frontend Contract & Logic** | `frontend/` | `npm test` | 14 passed / 0 failed | `0` |
+| **Backend Unit / Regression** | `backend/` | `npx ts-node tests/runAllTests.ts` | 37 passed / 0 failed | `0` |
+| **Backend HTTP API** | `backend/` | `npx ts-node tests/apiTests.ts` | 20 passed / 0 failed | `0` |
+| **Phase 3–5 Verification Scripts** | `backend/` | `npx ts-node scripts/verify_phase{3,4,5}_*.ts` | 19 passed / 0 failed (8 + 7 + 4) | `0` |
+| **Frontend Contract & Logic** | `frontend/` | `node tests/runFrontendTests.mjs` | 16 passed / 0 failed | `0` |
 | **Backend TypeScript Build** | `backend/` | `npm run build` | Clean `tsc` compilation | `0` |
 | **Frontend Production Build** | `frontend/` | `npm run build` | Clean Vite bundle | `0` |
 
@@ -29,7 +29,7 @@ SafeStack utilizes lightweight, native test runners to avoid framework bloat and
 ## 3. Detailed Suite Breakdown
 
 ### 3.1 Backend Regression Suite (`backend/tests/runAllTests.ts`)
-Validates core security invariants and service logic across 10 critical scenarios (36 individual assertions):
+Validates core security invariants and service logic across 37 deterministic regression, integration, and security scenarios:
 1. **Scenario 1 — Clean Project Validation**: Confirms projects with zero vulnerabilities return status `completed` and `vulnerableCount: 0`.
 2. **Scenario 2 — Vulnerability Detection**: Tests `npm audit` and OSV parser extraction, verifying fixed version identification and CVE/GHSA mapping.
 3. **Scenario 3 — Dependency Tree Parsing**: Verifies extraction of production, development, and transitive dependencies from v1, v2, and v3 lockfiles.
@@ -56,16 +56,15 @@ Launches an ephemeral instance of the Express API on port 0 and tests real HTTP 
 - 404 handler for unknown routes
 
 ### 3.3 Frontend Logic & Accessibility Contract Suite (`frontend/tests/runFrontendTests.mjs`)
-Validates client-side data transformations, formula boundaries, and static accessibility attributes across 14 checks:
-- **Calculation Logic (12 checks)**:
-  - Severity metric clamping and zero handling.
-  - AI explanation section parsing regex (extracts all 7 sections reliably).
-  - Status indicator color mapping (Critical, High, Medium, Low).
-  - Severity badge classes and accessible labels.
-  - Direct vs transitive dependency filtering logic.
+Validates client-side data transformations, formula boundaries, XSS sanitization, and static accessibility attributes across 16 checks:
+- **Calculation, Dual-Layer AI & Security Logic (14 checks)**:
+  - Severity metric clamping, Security Score formula (`0–100%`, Grade `A–F`), and severity badge mapping.
+  - AI explanation parsing (legacy headers + Phase 5 Technical / Simple dual-layer format and source badge).
+  - `SafeMarkdown` XSS URL sanitizer (blocks `javascript:` / `data:` links while allowing safe `https:` links).
+  - Fix execution status mapping and severity category filtering.
 - **Accessibility Contracts (2 checks)**:
   - Contract check for modal dialogs (`role="dialog"`, `aria-modal="true"`, focus boundaries).
-  - Contract check for tooltip helpers (`role="tooltip"`, `aria-describedby`).
+  - Contract check for tooltip helpers (`role="tooltip"`, `tabIndex=0`).
 
 ---
 

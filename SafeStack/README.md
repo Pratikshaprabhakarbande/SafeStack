@@ -27,13 +27,13 @@ Controlled package.json update (smallest safe semver)
                ↓
 Controlled package-lock.json update (no audit fix --force)
                ↓
-Compatibility tests in Docker (or controlled fallback)
+Compatibility tests in Docker sandbox (fail-closed if unavailable)
                ↓
 Security re-scan & Before vs After comparison
                ↓
 Git commit & push to fix branch
                ↓
-Create Pull Request with security context & GitHub PR link
+Create Pull Request with security context & PR preview
                ↓
 USER REVIEWS & DECIDES WHETHER TO MERGE ON GITHUB
 ```
@@ -55,27 +55,31 @@ SafeStack solves this by pairing transparent AI-assisted vulnerability explanati
 - **Project Input Options:**
   - **Large ZIP Uploads:** Drag-and-drop or select project ZIP archives with Zip-Slip path traversal protection, package.json validation, and streaming disk-based upload handling supporting large archives (configurable via `MAX_UPLOAD_SIZE_MB=1024`).
   - **GitHub Import & Association:** Clone public or authenticated repositories (`owner/repo` or full URL) into isolated workspace sandboxes using your configured `GITHUB_TOKEN`. Connect ZIP projects to their GitHub repo at any time.
-- **Supply-Chain Dashboard:**
-  - Full vulnerability metrics: Total, Critical, High, Medium, Low, Fixable, and Unfixable.
-  - Integration Status Bar: Real-time GitHub authentication (`@username`) and Gemini AI readiness badge.
-  - Direct quick actions: `Scan Project`, `View Vulnerabilities`, `AI Explain`, `Apply Safe Fix`, `Re-scan`, and `Create Pull Request`.
+- **Supply-Chain Dashboard & 3D Landing Experience:**
+  - Interactive 3D perspective carousel landing showcase (`prefers-reduced-motion` compliant) highlighting SafeStack's end-to-end remediation pipeline.
+  - Full vulnerability metrics verified against deduplicated findings: Total, Critical, High, Medium, Low, Fixable, and Manual Review.
+  - Interactive Severity Tooltips, Security Score Gauge, and mobile-responsive accessible controls.
+  - Integration Status Bar: Real-time Docker Engine availability, GitHub connectivity, and Gemini AI status badges.
+  - Direct quick actions: `Scan Project`, `View Vulnerabilities`, `AI Explain`, `Apply Safe Fix` (rendered exclusively for eligible vulnerabilities), `Re-scan`, and `Create Pull Request`.
 - **Dependency Detection:**
   - Normalized inventory of direct production, development, and transitive dependencies.
   - Supports modern npm lockfiles (`package-lock.json` v2/v3 `packages` map) and legacy lockfiles (v1).
-- **Vulnerability Scanning:**
-  - Dual scanner engine integrating `npm audit --json` and Google's `OSV API`.
-  - Precise recommendation of fixed versions, CVSS scores, CVE/GHSA identifiers, and CWE tags.
-  - Automated deduplication across scanners.
-- **AI-Powered Explanations:**
-  - Integrated Gemini AI delivering plain-English, student-friendly 7-section structured explanations (What happened, Why it matters, Affected package, Recommended version, SafeStack recommendation, What SafeStack will test, Safety guarantee).
-  - **Deterministic Verified Fallback:** Works seamlessly even without an API key or when offline.
+- **Vulnerability Scanning & Accuracy:**
+  - Dual scanner engine integrating `npm audit --json` and Google's `OSV API` with CVE/GHSA/alias correlation and instance-level preservation across distinct dependency versions and subtrees.
+  - Authoritative advisory version range validation (rejects unsafe downgrades and marks advisories without verified patches as Manual Review).
+  - Strict separation of **remediation eligibility** (`eligible_auto_fix`, `patch_unavailable`, `manual_review_required`, `already_safe`, `unsafe_downgrade`) from **fix execution state** (`pending`, `completed`, `compatibility_issue`, `docker_unavailable_blocked`, `cancelled`, `failed`).
+- **Dual-Layer Educational AI Explanations:**
+  - Structured explanations providing both a concise **Technical Explanation** (cybersecurity terminology, CVE/CWE context) and a **Simple Human-Readable Explanation**, plus expandable *What went wrong?*, *Why is it dangerous?*, exact affected package/version, advisory-verified patched version (never fabricated), and step-by-step guidance.
+  - Powered by Google Gemini AI (with bounded transient-error retries) and an offline-capable **Deterministic Verified Fallback**, with explicit source attribution and `SafeMarkdown` XSS sanitization (blocks `javascript:`/`data:` URLs and raw HTML injection).
 - **Safe Fix Engine:**
   - Creates sandbox copy in `storage/working/fix-<uuid>`.
   - Creates dedicated branch `safestack/security-fix-<pkg>-<timestamp>`.
+  - Rejects unsafe downgrades and invalid versions.
   - Controlled lockfile regeneration (strictly avoids `npm audit fix --force`).
 - **Isolated Compatibility Testing:**
-  - Docker container execution using `node:18-alpine` with CPU, memory, and timeout limits.
-  - Controlled fallback to restricted host execution when Docker Desktop is inactive.
+  - Hardened Docker container execution (`node:18-alpine`) with dropped capabilities (`--cap-drop=ALL`), non-root execution (`--security-opt=no-new-privileges`), memory limit (512MB), CPU limit (1.0), PID limits, and network isolation (`--network=none`).
+  - Automatic named-pipe discovery on Windows (`//./pipe/dockerDesktopLinuxEngine` and `//./pipe/docker_engine`).
+  - **Fail-Closed Host Safeguard:** If Docker Desktop is inactive, untrusted project test code is strictly BLOCKED on the host (`docker_unavailable_blocked`), and lockfiles regenerate with `--ignore-scripts`.
 - **Failed Fix Resolution:**
   - If tests fail, SafeStack flags `compatibility_issue` and provides user options:
     - `[Try Recommended Compatible Version]` (semver minor/patch fallback)
@@ -84,11 +88,27 @@ SafeStack solves this by pairing transparent AI-assisted vulnerability explanati
 - **Security Re-Scan & Delta:**
   - Verifies vulnerability elimination on the updated workspace.
   - Computes Before vs After severity comparison table (e.g. Total: 10 → 0).
-- **Pull Request Creation:**
-  - Pushes fix branch to remote repository via GitHub API (`@octokit/rest`).
-  - Generates real GitHub Pull Request targeting base branch.
-  - Renders **OPEN Pull Request on GitHub** button with actual PR URL (`https://github.com/owner/repo/pull/123`).
-  - Never auto-merges.
+- **Pull Request Creation & Preview:**
+  - Previews complete PR title, body, diff, and verification evidence.
+  - Requires explicit user confirmation before pushing any remote branch or creating a GitHub PR.
+  - Never modifies `main` or production branches; never auto-merges.
+
+---
+
+## 📚 Documentation Library
+
+Exhaustive guides and technical specifications are available in the [`docs/`](./docs) directory:
+
+- [**System Architecture & Pipeline**](./docs/ARCHITECTURE.md): Comprehensive system layers, component interactions, and data models.
+- [**REST API Reference**](./docs/API_REFERENCE.md): Full OpenAPI/REST specification for all 22+ endpoints with request/response schemas.
+- [**Security Controls & Threat Model**](./docs/SECURITY_CONTROLS.md): The 10 core security controls, invariants, and mitigation mechanisms.
+- [**Developer Setup Guide**](./docs/SETUP_GUIDE.md): Local development setup guide for Windows, macOS, and Linux.
+- [**Production Deployment & Staging**](./docs/DEPLOYMENT_GUIDE.md): Multi-stage Docker configurations, cloud hosting options, and staging checklists.
+- [**Quality Assurance & Testing Guide**](./docs/TESTING_GUIDE.md): Detailed breakdown of backend and frontend automated test suites and boundaries.
+- [**Integration Status Matrix**](./docs/INTEGRATION_STATUS.md): Empirical status matrix comparing verified live services vs simulated/mocked services.
+- [**Troubleshooting Manual**](./docs/TROUBLESHOOTING.md): Diagnostic and resolution runbook for MongoDB, Docker, Gemini AI, GitHub API, and CORS.
+- [**Known Limitations & Readiness Assessment**](./docs/KNOWN_LIMITATIONS.md): Transparent inventory of scope boundaries, testing gaps, and what remains unverified.
+- [**Pre-Deployment Checklist**](./docs/PRE_DEPLOYMENT_CHECKLIST.md): Step-by-step verification checklist required before any production deployment.
 
 ---
 
@@ -101,7 +121,7 @@ SafeStack solves this by pairing transparent AI-assisted vulnerability explanati
 | **Security & Scanning** | `npm audit --json`, OSV REST API, Helmet.js, Express Rate Limit |
 | **Git & GitHub** | `simple-git`, `@octokit/rest` |
 | **AI / ML** | Google Gemini API (`@google/generative-ai`) with deterministic fallback |
-| **Testing & Isolation** | Docker container runner (`node:18-alpine`), `dockerode`, ts-node test suite |
+| **Testing & Isolation** | Hardened Docker container runner (`node:18-alpine`), `dockerode`, ts-node test suite |
 
 ---
 
@@ -111,7 +131,7 @@ SafeStack solves this by pairing transparent AI-assisted vulnerability explanati
 - **Node.js**: v18.0.0 or higher
 - **npm**: v9.0.0 or higher
 - **MongoDB**: v6.0 or higher (running locally on port 27017 or remote URI)
-- **Docker Desktop** *(Optional)*: If running, SafeStack executes tests in isolated containers; otherwise, it uses host fallback.
+- **Docker Desktop** *(Optional)*: If running, SafeStack executes tests in isolated containers; otherwise, untrusted project code execution is safely blocked.
 
 ### 2. Clone and Install Dependencies
 
@@ -132,47 +152,52 @@ npm install
 **Backend (`backend/.env`):**
 ```env
 NODE_ENV=development
-PORT=3000
+PORT=3002
 
-# MongoDB Connection
-MONGODB_URI=mongodb://localhost:27017/safestack
+# MongoDB Connection (explicit IPv4 127.0.0.1 avoids IPv6 ::1 port collisions with Docker Desktop containers)
+MONGODB_URI=mongodb://127.0.0.1:27017/safestack
 
-# JWT Security
-JWT_SECRET=safestack-secret-key-intermediate-prototype-2026
+# JWT Security (Generate high-entropy secrets in production)
+JWT_SECRET=your-jwt-secret-key-here
 JWT_EXPIRES_IN=7d
-JWT_REFRESH_SECRET=safestack-refresh-secret-intermediate-prototype-2026
+JWT_REFRESH_SECRET=your-jwt-refresh-secret-here
 JWT_REFRESH_EXPIRES_IN=30d
 
 # Gemini AI (Optional - leave empty for deterministic fallback)
-GEMINI_API_KEY=your_gemini_api_key
+GEMINI_API_KEY=your_gemini_api_key_here
 
-# GitHub Token (For authenticated repo clone, branch push & real PR creation)
-GITHUB_TOKEN=github_pat_11BMWN6XQ...
+# GitHub Token (Optional - for authenticated repo clone, branch push & PR creation)
+GITHUB_TOKEN=your_github_personal_access_token_here
 
 # Frontend URL
 FRONTEND_URL=http://localhost:5173
 
 # Large Upload Storage Configuration
-UPLOAD_DIR=../storage/uploads
-WORKING_DIR=../storage/working
+UPLOAD_DIR=./storage/uploads
+WORKING_DIR=./storage/working
 MAX_UPLOAD_SIZE_MB=1024
+```
+
+**Frontend (`frontend/.env`):**
+```env
+VITE_API_URL=http://localhost:3002/api/v1
 ```
 
 ---
 
-## 🖥️ Running SafeStack
+## 🖥️ Running SafeStack (Windows PowerShell)
 
 ### Start Backend (Terminal 1)
-```bash
-cd backend
+```powershell
+cd C:\CybersecurityProject\SafeStack\backend
 npm run dev
 ```
-Backend runs on: **`http://localhost:3000`**  
-Health check: **`http://localhost:3000/api/v1/health`**
+Backend runs on: **`http://localhost:3002`**  
+Health check: **`http://localhost:3002/api/v1/health`**
 
 ### Start Frontend (Terminal 2)
-```bash
-cd frontend
+```powershell
+cd C:\CybersecurityProject\SafeStack\frontend
 npm run dev
 ```
 Frontend runs on: **`http://localhost:5173`**
@@ -181,30 +206,51 @@ Frontend runs on: **`http://localhost:5173`**
 
 ## 🧪 Running Automated Tests
 
-Run the full automated test suite covering all 10 security scenarios:
+Run the automated test and phase-verification suites sequentially:
 
 ```bash
-cd backend
-npm test
+# 1. Run backend core regression suite (37 tests)
+cd SafeStack/backend
+npx ts-node tests/runAllTests.ts
+
+# 2. Run backend HTTP API security & validation suite (20 tests)
+npx ts-node tests/apiTests.ts
+
+# 3. Run targeted phase verification suites (Phase 3: 8, Phase 4: 7, Phase 5: 4)
+npx ts-node scripts/verify_phase3_fix_engine.ts
+npx ts-node scripts/verify_phase4_accuracy.ts
+npx ts-node scripts/verify_phase5_ai_explanations.ts
+
+# 4. Run frontend logic, SafeMarkdown XSS, and accessibility contracts (16 tests)
+cd ../frontend
+node tests/runFrontendTests.mjs
+
+# 5. Verify production builds
+cd ../backend
+npm run build
+
+cd ../frontend
+npm run build
 ```
 
-Run end-to-end integration validation:
-```bash
-cd backend
-node ../scripts/verifyE2E.js
-```
+---
 
-### Verified Test Scenarios:
-1. `Scenario 1:` Project with no vulnerabilities
-2. `Scenario 2:` Vulnerability detection & fixed version extraction
-3. `Scenario 3:` Direct & transitive dependency inventory parsing
-4. `Scenario 4:` OSV severity mapping & fixed version extraction
-5. `Scenario 5:` AI explanation with deterministic fallback
-6. `Scenario 6:` Critical Safety Rule (original project files untouched)
-7. `Scenario 7:` Docker testing runner with graceful fallback
-8. `Scenario 8:` Re-scan engine & Before vs After severity delta
-9. `Scenario 9:` Zip-slip path traversal protection
-10. `Scenario 10:` Pull Request generator enforcing user merge control
+## 🎯 Recruiter & Reviewer Demonstration Guide
+
+Follow this 5-minute walkthrough to demonstrate SafeStack end-to-end with zero risk to any production repository:
+
+1. **Confirm Prerequisites:** Start local MongoDB (`127.0.0.1:27017`), start **Docker Desktop** (for live sandboxed container execution), and launch the backend (`127.0.0.1:3002`) and frontend (`http://127.0.0.1:5173`).
+2. **Explore the 3D Landing & Architecture Showcase:** Open `http://127.0.0.1:5173/` to review the interactive pipeline carousel, security guarantees, and live integration indicators.
+3. **Upload a Controlled Vulnerable Project or Import Public GitHub Repo:**
+   - Upload a `.zip` containing a vulnerable dependency such as `lodash@4.17.20` and a lightweight `npm test` script, **or** open **Connect GitHub** and import a public repository (e.g., `https://github.com/expressjs/cors`, branch `master`).
+4. **Inspect Dual-Layer AI Explanations & Accurate Scan Counts:**
+   - Click **Scan Project** to reconcile `npm audit` and `OSV` findings without duplicates while preserving distinct dependency instances.
+   - Click **AI Explain** on any finding to view both the **Technical Explanation** and **Simple Explanation**, plus explicit source attribution (`gemini` or `deterministic_fallback`).
+5. **Run Isolated Automated Safe Fix (Requires Docker Desktop):**
+   - Verify the **Apply Safe Fix** action appears only for `eligible_auto_fix` findings.
+   - Launch the workflow modal, click **Apply Safe Automated Fix**, and observe live progress stages: isolated workspace creation, `safestack/security-fix-...` branch creation, `--ignore-scripts` lockfile update, hardened `node:18-alpine` container compatibility test (`--network=none`, `--cap-drop=ALL`), and Before/After re-scan delta.
+6. **Review Genuine PR Preview (Zero Auto-Merge):**
+   - Open **Create Pull Request** to inspect the complete Git diff, branch target (`safestack/security-fix-... -> main`), and verification summary. Pushing remotely requires valid `GITHUB_TOKEN` credentials and explicit confirmation.
 
 ---
 
@@ -216,6 +262,7 @@ node ../scripts/verifyE2E.js
 - **Non-destructive Fixes:** `npm audit fix --force` is strictly prohibited. Controlled package version pinning is used instead.
 - **Credential Protection:** Tokens, passwords, and GitHub secrets are sanitized from logs and never transmitted to the frontend bundle or responses.
 - **Main Branch Protection:** Automated fixes run strictly inside `safestack/security-fix-...` branches. SafeStack never auto-merges code.
+- **Docker Fail-Closed Isolation:** Untrusted project test code is strictly forbidden from running directly on the host if Docker is unavailable.
 
 ---
 

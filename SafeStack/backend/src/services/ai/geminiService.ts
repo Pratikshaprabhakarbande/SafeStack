@@ -179,9 +179,7 @@ Required JSON keys (keep technicalSummary and simpleSummary to 1-2 crisp sentenc
   "remediationSteps": ["Step 1 ...", "Step 2 ...", "Step 3 ..."]
 }`;
 
-      const result = await model.generateContent(prompt);
-      const response = await result.response;
-      const rawText = (response.text() || '').trim();
+      const rawText = await this.generateContentWithRetry(model, prompt, 2);
 
       if (rawText.length > 50) {
         const parsed = this.tryParseAIJson(rawText);
@@ -267,6 +265,42 @@ Required JSON keys (keep technicalSummary and simpleSummary to 1-2 crisp sentenc
         this.diagnosticMessage
       );
     }
+  }
+
+  private static async generateContentWithRetry(
+    model: any,
+    prompt: string,
+    maxRetries = 2
+  ): Promise<string> {
+    let lastError: any;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        const result = await model.generateContent(prompt);
+        const response = await result.response;
+        return (response.text() || '').trim();
+      } catch (err: any) {
+        lastError = err;
+        const msg = (err?.message || '').toLowerCase();
+        const isNonRetryable =
+          msg.includes('api_key_invalid') ||
+          msg.includes('api key not valid') ||
+          msg.includes('400 bad request') ||
+          msg.includes('401') ||
+          msg.includes('404') ||
+          msg.includes('not found');
+        if (isNonRetryable || attempt === maxRetries) {
+          throw err;
+        }
+        const delayMs = 700 * (attempt + 1);
+        logger.info('Gemini AI transient error, retrying with bounded backoff', {
+          attempt: attempt + 1,
+          delayMs,
+          error: err?.message,
+        });
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+    throw lastError;
   }
 
   private static tryParseAIJson(rawText: string): {

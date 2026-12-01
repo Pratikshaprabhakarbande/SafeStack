@@ -113,6 +113,8 @@ export class FixService {
 
       if (!isGitRepo) {
         await git.init();
+        await git.addConfig('user.name', 'SafeStack Bot');
+        await git.addConfig('user.email', 'safestack-bot@safestack.local');
         await git.add('.');
         await git.commit('Initial repository state');
       }
@@ -290,8 +292,9 @@ export class FixService {
       fs.writeFileSync(packageJsonPath, JSON.stringify(packageJson, null, 2) + '\n', 'utf-8');
 
       // Step 7: Controlled update of package-lock.json (NEVER use npm audit fix --force)
+      const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
       try {
-        await execAsync('npm install --package-lock-only --ignore-scripts', {
+        await execAsync(`${npmBin} install --package-lock-only --ignore-scripts`, {
           cwd: workingDir,
           timeout: 120000,
           maxBuffer: 5 * 1024 * 1024,
@@ -344,6 +347,14 @@ export class FixService {
         testOutput: testResult.output,
       });
 
+      // Respect user cancellation if triggered while running container tests
+      const checkBeforeComplete = await Fix.findById(fixId).select('status').lean();
+      if (checkBeforeComplete?.status === 'cancelled') {
+        logger.info('Fix: halting workflow because user cancelled during execution', { fixId });
+        await Vulnerability.findByIdAndUpdate(vulnerability._id, { status: 'open' });
+        return;
+      }
+
       // Step 8: Evaluate test results
       if (testResult.passed) {
         // Step 9: Re-scan to verify vulnerability resolution
@@ -380,6 +391,7 @@ export class FixService {
           await Fix.findByIdAndUpdate(fixId, {
             status: 'completed',
             completedAt: new Date(),
+            resolutionSuccessful: true,
             reScanResult,
           });
 
@@ -518,8 +530,9 @@ export class FixService {
       this.updatePackageVersion(packageJson, packageName, conservativeVersion);
       fs.writeFileSync(packageJsonPath, JSON.stringify(packageJson, null, 2) + '\n', 'utf-8');
 
+      const npmBinRetry = process.platform === 'win32' ? 'npm.cmd' : 'npm';
       try {
-        await execAsync('npm install --package-lock-only --ignore-scripts', {
+        await execAsync(`${npmBinRetry} install --package-lock-only --ignore-scripts`, {
           cwd: fix.workingDir,
           timeout: 120000,
         });
@@ -583,8 +596,9 @@ export class FixService {
 
         fs.writeFileSync(packageJsonPath, JSON.stringify(packageJson, null, 2) + '\n', 'utf-8');
 
+        const npmBinRevert = process.platform === 'win32' ? 'npm.cmd' : 'npm';
         try {
-          await execAsync('npm install --package-lock-only --ignore-scripts', { cwd: fix.workingDir });
+          await execAsync(`${npmBinRevert} install --package-lock-only --ignore-scripts`, { cwd: fix.workingDir });
         } catch {
           // ignore
         }

@@ -3,10 +3,11 @@ import logger from '../utils/logger';
 
 const connectDatabase = async (): Promise<void> => {
   try {
-    const mongoUri = process.env.MONGODB_URI || 'mongodb://localhost:27017/safestack';
+    const mongoUri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/safestack';
 
     await mongoose.connect(mongoUri, {
-      serverSelectionTimeoutMS: 4000,
+      serverSelectionTimeoutMS: 5000,
+      family: 4,
     });
 
     logger.info('✅ MongoDB connected successfully');
