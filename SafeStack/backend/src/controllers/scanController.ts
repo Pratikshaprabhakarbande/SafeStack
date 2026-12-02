@@ -5,19 +5,19 @@ import Vulnerability from '../models/Vulnerability';
 import { ScannerService } from '../services/scanner/scannerService';
 import { findProjectRoot } from '../services/project/extractionService';
 import { AppError } from '../middleware/errorHandler';
+import { normalizeScan } from '../utils/scanUtils';
+import { assertProjectAccess } from '../utils/authUtils';
 
 export const createScan = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { projectId } = req.body;
+    const { projectId, fresh } = req.body;
 
     if (!projectId) {
       throw new AppError('Project ID is required', 400, 'VALIDATION_ERROR');
     }
 
     const project = await Project.findById(projectId);
-    if (!project) {
-      throw new AppError('Project not found', 404, 'NOT_FOUND');
-    }
+    assertProjectAccess(project, req);
 
     // Determine project path safely
     let projectPath: string;
@@ -37,7 +37,7 @@ export const createScan = async (req: Request, res: Response, next: NextFunction
     }
 
     // Start scan
-    const scanId = await ScannerService.performScan(projectId, projectPath);
+    const scanId = await ScannerService.performScan(projectId, projectPath, { fresh: Boolean(fresh) });
 
     res.json({
       success: true,
@@ -60,11 +60,15 @@ export const getScanStatus = async (req: Request, res: Response, next: NextFunct
       throw new AppError('Scan not found', 404, 'NOT_FOUND');
     }
 
+    const project = await Project.findById(scan.projectId);
+    assertProjectAccess(project, req);
+
     res.json({
       success: true,
       data: {
         scanId: scan._id,
         status: scan.status,
+        currentStage: (scan as any).currentStage || (scan.status === 'running' ? 'Analyzing dependencies...' : scan.status === 'completed' ? 'Scan complete' : 'Queued'),
         startedAt: scan.startedAt,
         completedAt: scan.completedAt,
         duration: scan.duration,
@@ -74,6 +78,10 @@ export const getScanStatus = async (req: Request, res: Response, next: NextFunct
         highCount: scan.highCount,
         mediumCount: scan.mediumCount,
         lowCount: scan.lowCount,
+        fixableCount: scan.fixableCount || 0,
+        isPartial: scan.isPartial || false,
+        warnings: scan.warnings || [],
+        providers: scan.providers || null,
         errorMessage: scan.errorMessage,
       },
     });
@@ -91,8 +99,15 @@ export const getScanResults = async (req: Request, res: Response, next: NextFunc
       throw new AppError('Scan not found', 404, 'NOT_FOUND');
     }
 
+    const project = await Project.findById(scan.projectId);
+    assertProjectAccess(project, req);
+
     const vulnerabilities = await Vulnerability.find({ scanId: id })
       .sort({ severity: 1, createdAt: -1 });
+
+    const fixableCount = scan.fixableCount !== undefined && scan.fixableCount !== null
+      ? scan.fixableCount
+      : vulnerabilities.filter(v => v.hasFixAvailable).length;
 
     res.json({
       success: true,
@@ -101,12 +116,19 @@ export const getScanResults = async (req: Request, res: Response, next: NextFunc
           scanId: scan._id,
           status: scan.status,
           completedAt: scan.completedAt,
+          vulnerableCount: scan.vulnerableCount,
+          criticalCount: scan.criticalCount,
+          highCount: scan.highCount,
+          mediumCount: scan.mediumCount,
+          lowCount: scan.lowCount,
+          fixableCount: fixableCount,
           statistics: {
             total: scan.vulnerableCount,
             critical: scan.criticalCount,
             high: scan.highCount,
             medium: scan.mediumCount,
             low: scan.lowCount,
+            fixable: fixableCount,
           },
         },
         vulnerabilities,
@@ -121,9 +143,41 @@ export const getProjectScans = async (req: Request, res: Response, next: NextFun
   try {
     const { projectId } = req.params;
 
-    const scans = await Scan.find({ projectId })
+    const project = await Project.findById(projectId).lean();
+    assertProjectAccess(project, req);
+    const projectIds: any[] = [projectId];
+
+    if (project && project.projectKey) {
+      const related = await Project.find({
+        userId: project.userId,
+        projectKey: project.projectKey,
+      }).select('_id').lean();
+      related.forEach(r => {
+        if (!projectIds.some(id => id.toString() === r._id.toString())) {
+          projectIds.push(r._id);
+        }
+      });
+    }
+
+    if (project && project.githubRepoId) {
+      const repoDups = await Project.find({
+        userId: project.userId,
+        githubRepoId: project.githubRepoId,
+      }).select('_id').lean();
+      repoDups.forEach(r => {
+        if (!projectIds.some(id => id.toString() === r._id.toString())) {
+          projectIds.push(r._id);
+        }
+      });
+    }
+
+    // normalizeScan imported from '../utils/scanUtils'
+
+    const rawScans = await Scan.find({ projectId: { $in: projectIds } })
       .sort({ createdAt: -1 })
-      .limit(10);
+      .limit(20);
+
+    const scans = rawScans.map(normalizeScan);
 
     res.json({
       success: true,

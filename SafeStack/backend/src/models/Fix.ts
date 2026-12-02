@@ -15,7 +15,21 @@ export interface IFix extends Document {
     | 'retrying'
     | 'completed'
     | 'reverted'
-    | 'failed';
+    | 'failed'
+    | 'unsafe_downgrade'
+    | 'manual_review_required'
+    | 'blocked'
+    | 'cancelled';
+  versionValidation?: {
+    isValid: boolean;
+    isDowngrade: boolean;
+    currentVersion: string;
+    recommendedVersion: string;
+    reason: string;
+    registryVerified: boolean;
+    advisoryFixedVersion?: string;
+    vulnerableRange?: string;
+  };
   packagesBefore?: any;
   packagesAfter?: any;
   updatedPackages: Array<{
@@ -59,9 +73,14 @@ const fixSchema = new Schema<IFix>(
         'completed',
         'reverted',
         'failed',
+        'unsafe_downgrade',
+        'manual_review_required',
+        'blocked',
+        'cancelled',
       ],
       default: 'queued',
     },
+    versionValidation: Schema.Types.Mixed,
     packagesBefore: Schema.Types.Mixed,
     packagesAfter: Schema.Types.Mixed,
     updatedPackages: [

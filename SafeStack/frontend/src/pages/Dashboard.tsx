@@ -16,11 +16,17 @@ import {
   Wrench,
   Sparkles,
   ChevronRight,
+  HelpCircle,
 } from 'lucide-react';
 import ProjectUpload from '../components/project/ProjectUpload';
 import ScanProgress from '../components/scan/ScanProgress';
 import { GitHubConnectModal } from '../components/project/GitHubConnectModal';
 import { FixWorkflowModal } from '../components/fix/FixWorkflowModal';
+import { Tooltip } from '../components/common/Tooltip';
+import { ProjectListSkeleton, VulnerabilityListSkeleton } from '../components/common/Skeleton';
+import { QuickGuideModal } from '../components/common/QuickGuideModal';
+import { SecurityScoreGauge } from '../components/common/SecurityScoreGauge';
+import { SafeMarkdown } from '../components/common/SafeMarkdown';
 import { scanService } from '../services/scanService';
 import { projectService } from '../services/projectService';
 import { fixService } from '../services/fixService';
@@ -30,7 +36,14 @@ import toast from 'react-hot-toast';
 type DashboardView = 'selection' | 'upload' | 'scanning';
 
 export const Dashboard = () => {
-  const [view, setView] = useState<DashboardView>('selection');
+  const [view, setView] = useState<DashboardView>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const viewParam = params.get('view');
+    if (viewParam === 'upload' || viewParam === 'selection' || viewParam === 'scanning') {
+      return viewParam as DashboardView;
+    }
+    return 'selection';
+  });
   const [currentScanId, setCurrentScanId] = useState<string | null>(null);
   const [projects, setProjects] = useState<any[]>([]);
   const [loadingProjects, setLoadingProjects] = useState(false);
@@ -40,6 +53,7 @@ export const Dashboard = () => {
   const [loadingVulnerabilities, setLoadingVulnerabilities] = useState(false);
   const [selectedVulnerabilityForFix, setSelectedVulnerabilityForFix] = useState<any | null>(null);
   const [generatingAiId, setGeneratingAiId] = useState<string | null>(null);
+  const [isGuideOpen, setIsGuideOpen] = useState(false);
   const [integrationStatus, setIntegrationStatus] = useState<{
     github: { configured: boolean; authenticated: boolean; login?: string; error?: string };
     gemini: { configured: boolean };
@@ -65,9 +79,19 @@ export const Dashboard = () => {
       const result = await projectService.getProjects();
       const loadedProjects = result.data || [];
       setProjects(loadedProjects);
-      if (loadedProjects.length > 0 && !selectedProjectId) {
-        setSelectedProjectId(loadedProjects[0]._id);
-      }
+      setSelectedProjectId((prevId) => {
+        if (prevId && loadedProjects.some((p: any) => p._id === prevId)) {
+          return prevId;
+        }
+        const urlProjectId = new URLSearchParams(window.location.search).get('projectId');
+        if (urlProjectId && loadedProjects.some((p: any) => p._id === urlProjectId)) {
+          return urlProjectId;
+        }
+        const firstScanned = loadedProjects.find(
+          (p: any) => p.latestCompletedScan || p.latestScan?.status === 'completed'
+        );
+        return (firstScanned || loadedProjects[0])?._id ?? null;
+      });
     } catch (error) {
       console.error('Failed to load projects:', error);
     } finally {
@@ -77,27 +101,68 @@ export const Dashboard = () => {
 
   const selectedProject = projects.find((p) => p._id === selectedProjectId) || projects[0];
   const latestScan = selectedProject?.latestScan;
+  const latestCompletedScan =
+    selectedProject?.latestCompletedScan ||
+    (latestScan?.status === 'completed' ? latestScan : null);
 
-  // Load vulnerabilities for selected project's latest scan
+  // Derive which scan to display:
+  // If latest scan is completed, show it. If latest scan is running/failed,
+  // display the latest completed scan if available so historical data remains visible,
+  // but clearly flag the current running/failed state.
+  const scanToDisplay = latestCompletedScan || latestScan;
+  const isScanRunning = latestScan?.status === 'running' || latestScan?.status === 'queued';
+  const isLatestScanFailed = latestScan?.status === 'failed';
+
+  // Load vulnerabilities for selected project's scan
   useEffect(() => {
-    if (latestScan?._id) {
-      loadVulnerabilities(latestScan._id);
+    if (scanToDisplay?._id && scanToDisplay?.status === 'completed') {
+      loadVulnerabilities(scanToDisplay._id);
     } else {
       setVulnerabilities([]);
     }
-  }, [latestScan?._id]);
+  }, [scanToDisplay?._id, scanToDisplay?.status]);
 
   const loadVulnerabilities = async (scanId: string) => {
     setLoadingVulnerabilities(true);
     try {
       const result = await scanService.getScanResults(scanId);
-      setVulnerabilities(result.data.vulnerabilities || []);
+      setVulnerabilities(result.data?.vulnerabilities || []);
     } catch (err) {
       console.error('Failed to load vulnerabilities:', err);
+      toast.error('Failed to load vulnerability details');
+      setVulnerabilities([]);
     } finally {
       setLoadingVulnerabilities(false);
     }
   };
+
+  // Derive all metrics consistently from the active displayed scan and loaded vulnerabilities
+  // If vulnerabilities have loaded from DB, prefer their direct count so UI cards exactly equal the table length!
+  const hasLoadedVulns = vulnerabilities.length > 0;
+
+  const displayTotal = hasLoadedVulns
+    ? vulnerabilities.length
+    : (scanToDisplay?.vulnerableCount ?? 0);
+
+  const displayCritical = hasLoadedVulns
+    ? vulnerabilities.filter((v: any) => v.severity === 'critical').length
+    : (scanToDisplay?.criticalCount ?? 0);
+
+  const displayHigh = hasLoadedVulns
+    ? vulnerabilities.filter((v: any) => v.severity === 'high').length
+    : (scanToDisplay?.highCount ?? 0);
+
+  const displayMedium = hasLoadedVulns
+    ? vulnerabilities.filter((v: any) => v.severity === 'medium').length
+    : (scanToDisplay?.mediumCount ?? 0);
+
+  const displayLow = hasLoadedVulns
+    ? vulnerabilities.filter((v: any) => v.severity === 'low').length
+    : (scanToDisplay?.lowCount ?? 0);
+
+  const displayFixable = hasLoadedVulns
+    ? vulnerabilities.filter((v: any) => v.hasFixAvailable).length
+    : (scanToDisplay?.fixableCount ?? 0);
 
   const handleProjectImported = async (projectId: string) => {
     toast.success('Starting security scan...');
@@ -139,7 +204,14 @@ export const Dashboard = () => {
       setVulnerabilities((prev) =>
         prev.map((v) =>
           v._id === vulnId
-            ? { ...v, aiExplanation: res.data.explanation, aiExplanationGenerated: true }
+            ? {
+                ...v,
+                aiExplanation: res.data.explanation,
+                aiExplanationStructured: res.data.structured,
+                aiExplanationSource: res.data.source,
+                aiExplanationModel: res.data.model,
+                aiExplanationGenerated: true,
+              }
             : v
         )
       );
@@ -166,23 +238,45 @@ export const Dashboard = () => {
             </span>
           </div>
 
+          {/* Guide & Help Button */}
+          <button
+            onClick={() => setIsGuideOpen(true)}
+            className="flex items-center space-x-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-secondary-100 hover:bg-secondary-200 text-secondary-700 border border-secondary-200 transition"
+            title="SafeStack In-App User Guide"
+            aria-label="Open User Guide"
+          >
+            <HelpCircle className="w-3.5 h-3.5 text-primary-600" />
+            <span className="hidden sm:inline">Guide</span>
+          </button>
+
           {/* Integration Status Badge */}
           <div className="flex items-center space-x-3">
             {integrationStatus && (
               <div
-                className={`hidden md:flex items-center space-x-2 px-3 py-1.5 rounded-full text-xs font-semibold border ${
-                  integrationStatus.github.authenticated
-                    ? 'bg-green-50 text-green-800 border-green-200'
-                    : integrationStatus.github.configured
-                    ? 'bg-yellow-50 text-yellow-800 border-yellow-200'
+                className={`hidden md:flex items-center space-x-2 px-3 py-1.5 rounded-full text-xs font-semibold border ${integrationStatus.github.authenticated
+                  ? 'bg-green-50 text-green-800 border-green-200'
+                  : integrationStatus.github.configured
+                    ? 'bg-amber-50 text-amber-800 border-amber-200'
                     : 'bg-secondary-100 text-secondary-700 border-secondary-200'
-                }`}
+                  }`}
+                title={
+                  integrationStatus.github.authenticated
+                    ? `Authenticated with GitHub as @${integrationStatus.github.login}`
+                    : integrationStatus.github.configured
+                      ? `GitHub Auth Failed: ${integrationStatus.github.error || 'Invalid or expired token'}`
+                      : 'GitHub integration is optional. Configure GITHUB_TOKEN in .env or connect your account to enable live PR creation.'
+                }
               >
                 <Github className="w-3.5 h-3.5" />
                 {integrationStatus.github.authenticated ? (
                   <span>Connected as @{integrationStatus.github.login}</span>
+                ) : integrationStatus.github.configured ? (
+                  <span className="flex items-center space-x-1">
+                    <AlertTriangle className="w-3 h-3 text-amber-600" />
+                    <span>GitHub Auth Issue</span>
+                  </span>
                 ) : (
-                  <span>GitHub Token Missing</span>
+                  <span className="text-secondary-600">GitHub: Optional (Not Configured)</span>
                 )}
               </div>
             )}
@@ -253,85 +347,128 @@ export const Dashboard = () => {
                       <span className="flex items-center space-x-1">
                         <Calendar className="w-3.5 h-3.5 text-primary-400" />
                         <span>
-                          Last Scan:{' '}
-                          {latestScan?.completedAt
-                            ? new Date(latestScan.completedAt).toLocaleString()
-                            : 'Not scanned yet'}
+                          {isScanRunning ? (
+                            'Scanning in progress...'
+                          ) : isLatestScanFailed ? (
+                            `Latest scan failed (${new Date(latestScan.completedAt || latestScan.createdAt).toLocaleString()})`
+                          ) : scanToDisplay?.completedAt ? (
+                            `Last Scan: ${new Date(scanToDisplay.completedAt).toLocaleString()}`
+                          ) : (
+                            'Not scanned yet'
+                          )}
                         </span>
                       </span>
                       <span className="flex items-center space-x-1">
                         <Layers className="w-3.5 h-3.5 text-primary-400" />
-                        <span>Dependencies: {latestScan?.totalDependencies || 0}</span>
+                        <span>Dependencies: {scanToDisplay?.totalDependencies || latestScan?.totalDependencies || 0}</span>
                       </span>
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      onClick={() => startScan(selectedProject._id)}
-                      className="px-4 py-2 bg-primary-600 hover:bg-primary-500 text-white rounded-lg text-xs font-bold transition flex items-center space-x-1.5 shadow"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      <span>{latestScan ? 'Re-scan Project' : 'Scan Project'}</span>
-                    </button>
-                    {latestScan && (
-                      <Link
-                        to={`/scan/${latestScan._id}/results`}
-                        className="px-4 py-2 bg-white text-secondary-900 hover:bg-secondary-100 rounded-lg text-xs font-bold transition flex items-center space-x-1.5 shadow"
+                  {/* Security Health Score Gauge */}
+                  <div className="flex items-center space-x-4">
+                    <SecurityScoreGauge
+                      critical={displayCritical}
+                      high={displayHigh}
+                      medium={displayMedium}
+                      low={displayLow}
+                      isScanned={!!scanToDisplay && scanToDisplay.status === 'completed'}
+                    />
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        onClick={() => startScan(selectedProject._id)}
+                        className="px-4 py-2 bg-primary-600 hover:bg-primary-500 text-white rounded-lg text-xs font-bold transition flex items-center space-x-1.5 shadow"
                       >
-                        <span>Full Report</span>
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </Link>
-                    )}
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>{scanToDisplay ? 'Re-scan Project' : 'Scan Project'}</span>
+                      </button>
+                      {scanToDisplay && scanToDisplay.status === 'completed' && (
+                        <Link
+                          to={`/scan/${scanToDisplay._id}/results`}
+                          className="px-4 py-2 bg-white text-secondary-900 hover:bg-secondary-100 rounded-lg text-xs font-bold transition flex items-center space-x-1.5 shadow"
+                        >
+                          <span>Full Report</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </Link>
+                      )}
+                    </div>
                   </div>
                 </div>
 
                 {/* Metrics Breakdown */}
                 <div className="p-6 bg-white border-b border-secondary-200">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-secondary-500 mb-4">
-                    Security Vulnerability Breakdown
-                  </h3>
+                  <div className="flex items-center justify-between mb-4">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-secondary-500">
+                      Security Vulnerability Breakdown
+                    </h3>
+                    <span className="text-xs text-secondary-400">Hover metrics for severity definitions</span>
+                  </div>
                   <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 text-center">
                     <div className="bg-secondary-50 border border-secondary-200 rounded-lg p-3.5">
                       <div className="text-2xl font-extrabold text-secondary-900">
-                        {latestScan?.vulnerableCount || 0}
+                        {displayTotal}
                       </div>
-                      <div className="text-xs text-secondary-500 font-semibold mt-1">Total</div>
+                      <div className="text-xs text-secondary-500 font-semibold mt-1">
+                        <Tooltip content="Total unique unpatched vulnerabilities discovered across npm audit and OSV databases">
+                          Total
+                        </Tooltip>
+                      </div>
                     </div>
 
                     <div className="bg-red-50 border border-red-200 rounded-lg p-3.5">
                       <div className="text-2xl font-extrabold text-red-600">
-                        {latestScan?.criticalCount || 0}
+                        {displayCritical}
                       </div>
-                      <div className="text-xs text-red-700 font-semibold mt-1">Critical</div>
+                      <div className="text-xs text-red-700 font-semibold mt-1">
+                        <Tooltip content="Immediate exploit threat (CVSS 9.0–10.0): Remote code execution or total system takeover">
+                          Critical
+                        </Tooltip>
+                      </div>
                     </div>
 
                     <div className="bg-orange-50 border border-orange-200 rounded-lg p-3.5">
                       <div className="text-2xl font-extrabold text-orange-600">
-                        {latestScan?.highCount || 0}
+                        {displayHigh}
                       </div>
-                      <div className="text-xs text-orange-700 font-semibold mt-1">High</div>
+                      <div className="text-xs text-orange-700 font-semibold mt-1">
+                        <Tooltip content="High risk (CVSS 7.0–8.9): Privilege escalation, unauthorized access, or sensitive data leakage">
+                          High
+                        </Tooltip>
+                      </div>
                     </div>
 
                     <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-3.5">
                       <div className="text-2xl font-extrabold text-yellow-600">
-                        {latestScan?.mediumCount || 0}
+                        {displayMedium}
                       </div>
-                      <div className="text-xs text-yellow-700 font-semibold mt-1">Medium</div>
+                      <div className="text-xs text-yellow-700 font-semibold mt-1">
+                        <Tooltip content="Medium risk (CVSS 4.0–6.9): Denial of service, CSRF, or conditional security bypass">
+                          Medium
+                        </Tooltip>
+                      </div>
                     </div>
 
                     <div className="bg-blue-50 border border-blue-200 rounded-lg p-3.5">
                       <div className="text-2xl font-extrabold text-blue-600">
-                        {latestScan?.lowCount || 0}
+                        {displayLow}
                       </div>
-                      <div className="text-xs text-blue-700 font-semibold mt-1">Low</div>
+                      <div className="text-xs text-blue-700 font-semibold mt-1">
+                        <Tooltip content="Low risk (CVSS 0.1–3.9): Minor informational or difficult-to-exploit issues">
+                          Low
+                        </Tooltip>
+                      </div>
                     </div>
 
                     <div className="bg-green-50 border border-green-200 rounded-lg p-3.5">
                       <div className="text-2xl font-extrabold text-green-600">
-                        {latestScan?.vulnerableCount || 0}
+                        {displayFixable}
                       </div>
-                      <div className="text-xs text-green-700 font-semibold mt-1">Fixable</div>
+                      <div className="text-xs text-green-700 font-semibold mt-1">
+                        <Tooltip content="SafeStack identified a verified safe semver upgrade version with zero breaking changes">
+                          Fixable
+                        </Tooltip>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -347,7 +484,7 @@ export const Dashboard = () => {
                         Inspect AI rationale and trigger branch-isolated fixes with automated test runner and GitHub PR creation.
                       </p>
                     </div>
-                    {latestScan && (
+                    {scanToDisplay && scanToDisplay.status === 'completed' && (
                       <span className="text-xs font-mono font-semibold text-secondary-500">
                         {vulnerabilities.length} items detected
                       </span>
@@ -355,11 +492,8 @@ export const Dashboard = () => {
                   </div>
 
                   {loadingVulnerabilities ? (
-                    <div className="text-center py-8">
-                      <Loader2 className="w-6 h-6 text-primary-600 animate-spin mx-auto mb-2" />
-                      <p className="text-xs text-secondary-500">Loading vulnerabilities...</p>
-                    </div>
-                  ) : !latestScan ? (
+                    <VulnerabilityListSkeleton />
+                  ) : !scanToDisplay ? (
                     <div className="text-center py-8 bg-secondary-50 border border-dashed border-secondary-300 rounded-lg">
                       <Shield className="w-8 h-8 text-secondary-400 mx-auto mb-2" />
                       <p className="text-sm font-semibold text-secondary-700 mb-2">
@@ -370,6 +504,42 @@ export const Dashboard = () => {
                         className="px-4 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-lg text-xs font-bold transition shadow-sm"
                       >
                         Run Security Scan Now
+                      </button>
+                    </div>
+                  ) : scanToDisplay.status === 'failed' ? (
+                    <div className="text-center py-8 bg-amber-50 border border-amber-200 rounded-lg">
+                      <AlertTriangle className="w-8 h-8 text-amber-600 mx-auto mb-2" />
+                      <p className="text-sm font-bold text-amber-900">Scan Failed</p>
+                      <p className="text-xs text-amber-700 mb-3">
+                        {scanToDisplay.errorMessage || 'Scan could not complete. Check dependencies or retry.'}
+                      </p>
+                      <button
+                        onClick={() => startScan(selectedProject._id)}
+                        className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold transition shadow-sm"
+                      >
+                        Retry Security Scan
+                      </button>
+                    </div>
+                  ) : scanToDisplay.status === 'running' || scanToDisplay.status === 'queued' ? (
+                    <div className="text-center py-8 bg-blue-50 border border-blue-200 rounded-lg">
+                      <Loader2 className="w-8 h-8 text-blue-600 animate-spin mx-auto mb-2" />
+                      <p className="text-sm font-bold text-blue-900">Scan in Progress...</p>
+                      <p className="text-xs text-blue-700">Analyzing project dependencies and lockfiles.</p>
+                    </div>
+                  ) : scanToDisplay.vulnerableCount > 0 && vulnerabilities.length === 0 ? (
+                    <div className="text-center py-8 bg-amber-50 border border-amber-200 rounded-lg">
+                      <AlertTriangle className="w-8 h-8 text-amber-600 mx-auto mb-2" />
+                      <p className="text-sm font-bold text-amber-900">
+                        {scanToDisplay.vulnerableCount} Vulnerabilities Detected
+                      </p>
+                      <p className="text-xs text-amber-700 mb-3">
+                        Vulnerability details could not be loaded from server.
+                      </p>
+                      <button
+                        onClick={() => loadVulnerabilities(scanToDisplay._id)}
+                        className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold transition shadow-sm"
+                      >
+                        Retry Loading Vulnerabilities
                       </button>
                     </div>
                   ) : vulnerabilities.length === 0 ? (
@@ -388,15 +558,14 @@ export const Dashboard = () => {
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                             <div className="flex items-center space-x-3">
                               <span
-                                className={`px-2.5 py-0.5 rounded-full text-xs font-bold uppercase tracking-wider ${
-                                  vuln.severity === 'critical'
-                                    ? 'bg-red-100 text-red-800'
-                                    : vuln.severity === 'high'
-                                    ? 'bg-orange-100 text-orange-800'
+                                className={`px-2.5 py-0.5 rounded-full text-xs font-bold uppercase tracking-wider border ${vuln.severity === 'critical'
+                                  ? 'bg-red-100 text-red-900 border-red-200'
+                                  : vuln.severity === 'high'
+                                    ? 'bg-orange-100 text-orange-900 border-orange-200'
                                     : vuln.severity === 'medium'
-                                    ? 'bg-yellow-100 text-yellow-800'
-                                    : 'bg-blue-100 text-blue-800'
-                                }`}
+                                      ? 'bg-amber-100 text-amber-900 border-amber-200'
+                                      : 'bg-sky-100 text-sky-900 border-sky-200'
+                                  }`}
                               >
                                 {vuln.severity}
                               </span>
@@ -433,13 +602,39 @@ export const Dashboard = () => {
                                 </button>
                               )}
 
-                              <button
-                                onClick={() => setSelectedVulnerabilityForFix(vuln)}
-                                className="px-3.5 py-1.5 bg-green-600 hover:bg-green-700 text-white rounded text-xs font-bold transition flex items-center space-x-1 shadow-sm"
-                              >
-                                <Wrench className="w-3.5 h-3.5" />
-                                <span>Apply Safe Fix</span>
-                              </button>
+                              {vuln.hasFixAvailable ? (
+                                <button
+                                  onClick={() => setSelectedVulnerabilityForFix(vuln)}
+                                  className="px-3.5 py-1.5 bg-green-600 hover:bg-green-700 text-white rounded text-xs font-bold transition flex items-center space-x-1 shadow-sm"
+                                  title={`Automated safe semver upgrade to ${vuln.recommendedVersion || 'compatible version'}`}
+                                >
+                                  <Wrench className="w-3.5 h-3.5" />
+                                  <span>Apply Safe Fix</span>
+                                </button>
+                              ) : vuln.fixEligibility === 'breaking_change' ? (
+                                <span
+                                  className="px-2.5 py-1.5 bg-amber-50 text-amber-800 rounded text-xs font-semibold flex items-center space-x-1 border border-amber-200 cursor-help"
+                                  title="Requires major version upgrade. Manual review recommended to avoid breaking changes."
+                                >
+                                  <AlertTriangle className="w-3 h-3 text-amber-500" />
+                                  <span>Breaking Change</span>
+                                </span>
+                              ) : vuln.fixEligibility === 'manual_review_required' ? (
+                                <span
+                                  className="px-2.5 py-1.5 bg-secondary-100 text-secondary-600 rounded text-xs font-semibold flex items-center space-x-1 border border-secondary-200 cursor-help"
+                                  title="Transitive dependency. Manual dependency review required."
+                                >
+                                  <AlertTriangle className="w-3 h-3 text-secondary-400" />
+                                  <span>Manual Review</span>
+                                </span>
+                              ) : (
+                                <span
+                                  className="px-2.5 py-1.5 bg-gray-100 text-gray-500 rounded text-xs font-semibold flex items-center space-x-1 border border-gray-200 cursor-help"
+                                  title="No advisory patch released by upstream maintainers."
+                                >
+                                  <span>No Patch</span>
+                                </span>
+                              )}
 
                               <Link
                                 to={`/vulnerability/${vuln._id}`}
@@ -453,12 +648,42 @@ export const Dashboard = () => {
                           <p className="text-xs text-secondary-600 line-clamp-2">{vuln.title || vuln.description}</p>
 
                           {vuln.aiExplanation && (
-                            <div className="bg-indigo-50/50 border border-indigo-100 rounded-md p-2.5 text-xs text-indigo-900 leading-relaxed">
-                              <span className="font-bold flex items-center mb-0.5 text-indigo-800">
-                                <Sparkles className="w-3.5 h-3.5 text-yellow-600 mr-1" />
-                                AI Plain-English Explanation:
-                              </span>
-                              {vuln.aiExplanation.slice(0, 220)}...
+                            <div className="rounded-lg border border-indigo-200/80 bg-gradient-to-br from-indigo-50/60 to-slate-50 p-3.5 text-xs space-y-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-bold flex items-center text-indigo-950">
+                                  <Sparkles className="w-3.5 h-3.5 text-amber-500 mr-1.5" aria-hidden="true" />
+                                  <span>
+                                    {vuln.aiExplanationSource === 'gemini_ai'
+                                      ? `Gemini AI (${vuln.aiExplanationModel || 'AI'})`
+                                      : 'Deterministic Security Analysis'}
+                                  </span>
+                                </span>
+                                <Link
+                                  to={`/vulnerability/${vuln._id}`}
+                                  className="text-primary-700 hover:text-primary-800 font-bold underline underline-offset-2"
+                                >
+                                  Full Dual-Layer Breakdown →
+                                </Link>
+                              </div>
+
+                              {vuln.aiExplanationStructured ? (
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                                  <div className="bg-white/90 border border-slate-200 rounded-md p-2.5">
+                                    <span className="block text-[10px] font-bold uppercase tracking-wider text-indigo-700 mb-1">
+                                      Technical Brief
+                                    </span>
+                                    <SafeMarkdown content={vuln.aiExplanationStructured.technicalSummary} />
+                                  </div>
+                                  <div className="bg-white/90 border border-emerald-200 rounded-md p-2.5">
+                                    <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-700 mb-1">
+                                      Simple Plain-English
+                                    </span>
+                                    <SafeMarkdown content={vuln.aiExplanationStructured.simpleSummary} />
+                                  </div>
+                                </div>
+                              ) : (
+                                <SafeMarkdown content={vuln.aiExplanation.split('\n').slice(0, 4).join('\n')} />
+                              )}
                             </div>
                           )}
                         </div>
@@ -488,10 +713,7 @@ export const Dashboard = () => {
               </div>
 
               {loadingProjects ? (
-                <div className="text-center py-12">
-                  <Loader2 className="w-8 h-8 text-primary-600 animate-spin mx-auto mb-4" />
-                  <p className="text-secondary-600 text-sm">Loading projects...</p>
-                </div>
+                <ProjectListSkeleton />
               ) : projects.length === 0 ? (
                 <div className="text-center py-12 border-2 border-dashed border-secondary-200 rounded-lg">
                   <Shield className="w-12 h-12 text-secondary-400 mx-auto mb-3" />
@@ -525,11 +747,10 @@ export const Dashboard = () => {
                       <div
                         key={project._id}
                         onClick={() => setSelectedProjectId(project._id)}
-                        className={`cursor-pointer border rounded-lg p-4 transition flex flex-col md:flex-row md:items-center justify-between gap-4 ${
-                          isSelected
-                            ? 'border-primary-500 bg-primary-50/30 ring-1 ring-primary-500'
-                            : 'border-secondary-200 hover:border-secondary-300 bg-white'
-                        }`}
+                        className={`cursor-pointer border rounded-lg p-4 transition flex flex-col md:flex-row md:items-center justify-between gap-4 ${isSelected
+                          ? 'border-primary-500 bg-primary-50/30 ring-1 ring-primary-500'
+                          : 'border-secondary-200 hover:border-secondary-300 bg-white'
+                          }`}
                       >
                         <div className="flex items-start space-x-3">
                           <div className="p-2 rounded-lg bg-secondary-100 text-secondary-700 mt-1">
@@ -557,20 +778,28 @@ export const Dashboard = () => {
                         </div>
 
                         <div className="flex items-center space-x-3">
-                          {scan ? (
-                            <div className="flex items-center space-x-2">
-                              {scan.vulnerableCount > 0 ? (
-                                <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-red-100 text-red-800">
-                                  <AlertTriangle className="w-3.5 h-3.5" />
-                                  <span>{scan.vulnerableCount} Vulnerabilities</span>
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-green-100 text-green-800">
-                                  <CheckCircle className="w-3.5 h-3.5" />
-                                  <span>Secure</span>
-                                </span>
-                              )}
-                            </div>
+                          {!scan ? (
+                            <span className="text-xs text-secondary-400 italic">Not scanned</span>
+                          ) : scan.status === 'queued' || scan.status === 'running' ? (
+                            <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-100 text-blue-800">
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>Scanning...</span>
+                            </span>
+                          ) : scan.status === 'failed' ? (
+                            <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">
+                              <AlertTriangle className="w-3.5 h-3.5" />
+                              <span>Scan Failed</span>
+                            </span>
+                          ) : scan.status === 'completed' && scan.vulnerableCount > 0 ? (
+                            <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-red-100 text-red-800">
+                              <AlertTriangle className="w-3.5 h-3.5" />
+                              <span>{scan.vulnerableCount} {scan.vulnerableCount === 1 ? 'Vulnerability' : 'Vulnerabilities'}</span>
+                            </span>
+                          ) : scan.status === 'completed' && scan.vulnerableCount === 0 ? (
+                            <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-green-100 text-green-800">
+                              <CheckCircle className="w-3.5 h-3.5" />
+                              <span>Secure</span>
+                            </span>
                           ) : (
                             <span className="text-xs text-secondary-400 italic">Not scanned</span>
                           )}
@@ -630,7 +859,11 @@ export const Dashboard = () => {
             <h1 className="text-3xl font-bold text-secondary-900 text-center">
               Scanning Dependencies
             </h1>
-            <ScanProgress scanId={currentScanId} onScanComplete={handleScanComplete} />
+            <ScanProgress
+              scanId={currentScanId}
+              onScanComplete={handleScanComplete}
+              onRetry={() => selectedProjectId && startScan(selectedProjectId)}
+            />
           </div>
         )}
       </main>
@@ -654,6 +887,12 @@ export const Dashboard = () => {
           }}
         />
       )}
+
+      {/* Quick Guide Onboarding Modal */}
+      <QuickGuideModal
+        isOpen={isGuideOpen}
+        onClose={() => setIsGuideOpen(false)}
+      />
     </div>
   );
 };

@@ -10,6 +10,7 @@ import Scan from '../../models/Scan';
 import Project from '../../models/Project';
 import { TestRunnerService, TestRunResult } from './testRunnerService';
 import { ReScanService } from '../scanner/reScanService';
+import { VersionValidator } from './versionValidator';
 import config from '../../config/environment';
 import logger from '../../utils/logger';
 
@@ -112,6 +113,8 @@ export class FixService {
 
       if (!isGitRepo) {
         await git.init();
+        await git.addConfig('user.name', 'SafeStack Bot');
+        await git.addConfig('user.email', 'safestack-bot@safestack.local');
         await git.add('.');
         await git.commit('Initial repository state');
       }
@@ -140,12 +143,145 @@ export class FixService {
 
       await Fix.findByIdAndUpdate(fixId, { packagesBefore });
 
-      // Step 4: Determine target safe version
+      // Step 4: Determine target safe version with validation
       const packageName: string = vulnerability.packageName;
-      const targetVersion = targetVersionOverride || vulnerability.recommendedVersion || 'latest';
       const fromVersion = this.findCurrentVersion(packageJson, packageName);
+      const installedVersion = fromVersion || vulnerability.currentVersion || 'unknown';
 
-      // Step 5: Update package.json target dependency safely
+      // Extract vulnerable range from advisory data
+      const vulnerableRange = vulnerability.vulnerableRange || vulnerability.currentVersion || undefined;
+
+      // Determine the advisory's fixed version (from scanner data, NOT hardcoded)
+      const advisoryFixedVersion = targetVersionOverride || vulnerability.recommendedVersion;
+
+      // If no advisory fixed version is available, we cannot safely auto-fix
+      if (!advisoryFixedVersion) {
+        logger.warn('Fix: no verified safe version available from advisory data', {
+          fixId,
+          packageName,
+          installedVersion,
+        });
+
+        await Fix.findByIdAndUpdate(fixId, {
+          status: 'manual_review_required',
+          completedAt: new Date(),
+          errorMessage: 'SafeStack could not determine a verified safe upgrade. Manual review required.',
+          versionValidation: {
+            isValid: false,
+            isDowngrade: false,
+            currentVersion: installedVersion,
+            recommendedVersion: 'unknown',
+            reason: 'No advisory-recommended version available.',
+            registryVerified: false,
+          },
+        });
+
+        await Vulnerability.findByIdAndUpdate(vulnerability._id, { status: 'open' });
+        return;
+      }
+
+      // Use VersionValidator to derive the safe version
+      const safeVersionResult = VersionValidator.determineSafeVersion(
+        installedVersion,
+        advisoryFixedVersion,
+        vulnerableRange
+      );
+
+      const targetVersion = safeVersionResult.version;
+
+      if (!targetVersion) {
+        // Current version is already at or above the fix — no upgrade needed
+        logger.info('Fix: current version is already safe or no upgrade path found', {
+          fixId,
+          packageName,
+          installedVersion,
+          advisoryFixedVersion,
+          reason: safeVersionResult.reason,
+        });
+
+        // Check if this is specifically a downgrade scenario
+        const comparison = VersionValidator.compareSemver(
+          VersionValidator.cleanVersion(advisoryFixedVersion),
+          VersionValidator.cleanVersion(installedVersion)
+        );
+
+        const status = comparison < 0 ? 'unsafe_downgrade' : 'manual_review_required';
+
+        await Fix.findByIdAndUpdate(fixId, {
+          status,
+          completedAt: new Date(),
+          errorMessage: safeVersionResult.reason,
+          versionValidation: {
+            isValid: false,
+            isDowngrade: comparison < 0,
+            currentVersion: installedVersion,
+            recommendedVersion: advisoryFixedVersion,
+            reason: safeVersionResult.reason,
+            registryVerified: false,
+            advisoryFixedVersion,
+            vulnerableRange,
+          },
+        });
+
+        await Vulnerability.findByIdAndUpdate(vulnerability._id, { status: 'open' });
+        return;
+      }
+
+      // Step 5: Validate version with full safety checks
+      const validation = await VersionValidator.validateVersionSelection(
+        packageName,
+        installedVersion,
+        targetVersion,
+        vulnerableRange
+      );
+
+      logger.info('Fix: version validation result', {
+        fixId,
+        packageName,
+        validation,
+      });
+
+      // Save validation result regardless of outcome
+      await Fix.findByIdAndUpdate(fixId, { versionValidation: validation });
+
+      // CRITICAL: Reject unsafe downgrades — STOP automated fix
+      if (validation.isDowngrade) {
+        logger.error('Fix: REJECTED — unsafe downgrade detected', {
+          fixId,
+          packageName,
+          currentVersion: validation.currentVersion,
+          recommendedVersion: validation.recommendedVersion,
+        });
+
+        await Fix.findByIdAndUpdate(fixId, {
+          status: 'unsafe_downgrade',
+          completedAt: new Date(),
+          errorMessage: validation.reason,
+        });
+
+        await Vulnerability.findByIdAndUpdate(vulnerability._id, { status: 'open' });
+        return; // DO NOT create a PR for a downgrade
+      }
+
+      // Reject if validation fails for other reasons
+      if (!validation.isValid) {
+        logger.warn('Fix: version validation failed', {
+          fixId,
+          packageName,
+          reason: validation.reason,
+        });
+
+        await Fix.findByIdAndUpdate(fixId, {
+          status: 'manual_review_required',
+          completedAt: new Date(),
+          errorMessage: validation.reason,
+        });
+
+        await Vulnerability.findByIdAndUpdate(vulnerability._id, { status: 'open' });
+        return;
+      }
+
+      // Step 6: Update package.json target dependency safely
       await Fix.findByIdAndUpdate(fixId, { status: 'updating_deps' });
 
       const updated = this.updatePackageVersion(packageJson, packageName, targetVersion);
@@ -155,9 +291,10 @@ export class FixService {
 
       fs.writeFileSync(packageJsonPath, JSON.stringify(packageJson, null, 2) + '\n', 'utf-8');
 
-      // Step 6: Controlled update of package-lock.json (NEVER use npm audit fix --force)
+      // Step 7: Controlled update of package-lock.json (NEVER use npm audit fix --force)
+      const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
       try {
-        await execAsync('npm install --package-lock-only', {
+        await execAsync(`${npmBin} install --package-lock-only --ignore-scripts`, {
           cwd: workingDir,
           timeout: 120000,
           maxBuffer: 5 * 1024 * 1024,
@@ -210,6 +347,14 @@ export class FixService {
         testOutput: testResult.output,
       });
 
+      // Respect user cancellation if triggered while running container tests
+      const checkBeforeComplete = await Fix.findById(fixId).select('status').lean();
+      if (checkBeforeComplete?.status === 'cancelled') {
+        logger.info('Fix: halting workflow because user cancelled during execution', { fixId });
+        await Vulnerability.findByIdAndUpdate(vulnerability._id, { status: 'open' });
+        return;
+      }
+
       // Step 8: Evaluate test results
       if (testResult.passed) {
         // Step 9: Re-scan to verify vulnerability resolution
@@ -231,36 +376,73 @@ export class FixService {
           originalStats
         );
 
-        // Commit changes to fix branch
-        try {
-          await git.add(['package.json', 'package-lock.json']);
-          await git.commit(
-            `fix(deps): update ${packageName} from ${fromVersion} to ${actualToVersion} [SafeStack]`
-          );
-        } catch (commitErr: any) {
-          logger.warn('Failed to commit in fix branch', { error: commitErr.message });
+        // CRITICAL: Only mark as completed if re-scan confirms resolution
+        if (reScanResult.isResolved) {
+          // Commit changes to fix branch
+          try {
+            await git.add(['package.json', 'package-lock.json']);
+            await git.commit(
+              `fix(deps): update ${packageName} from ${fromVersion} to ${actualToVersion} [SafeStack]`
+            );
+          } catch (commitErr: any) {
+            logger.warn('Failed to commit in fix branch', { error: commitErr.message });
+          }
+
+          await Fix.findByIdAndUpdate(fixId, {
+            status: 'completed',
+            completedAt: new Date(),
+            resolutionSuccessful: true,
+            reScanResult,
+          });
+
+          // Mark vulnerability as resolved in database
+          await Vulnerability.findByIdAndUpdate(vulnerability._id, {
+            status: 'fixed',
+            resolvedAt: new Date(),
+          });
+
+          logger.info('Fix: applied, tested, and re-scanned successfully', {
+            fixId,
+            packageName,
+            fromVersion,
+            toVersion: actualToVersion,
+            isResolved: true,
+          });
+        } else {
+          // Re-scan shows vulnerability is NOT resolved despite update
+          logger.warn('Fix: re-scan shows vulnerability still present after update', {
+            fixId,
+            packageName,
+            fromVersion,
+            toVersion: actualToVersion,
+            isResolved: false,
+            remainingVulnerabilities: reScanResult.remainingVulnerabilities?.length,
+          });
+
+          await Fix.findByIdAndUpdate(fixId, {
+            status: 'manual_review_required',
+            completedAt: new Date(),
+            reScanResult,
+            errorMessage: `Re-scan detected that ${packageName} vulnerability is still present after updating to ${actualToVersion}. The fix did not resolve the vulnerability. Manual review required.`,
+          });
+
+          await Vulnerability.findByIdAndUpdate(vulnerability._id, { status: 'open' });
+        }
+      } else {
+        // If testing was blocked because Docker is offline, record explicit blocked status with actionable guidance
+        if (testResult.executionEnvironment === 'docker_unavailable_blocked') {
+          logger.warn('Fix: tests blocked due to Docker isolation unavailability', { fixId });
+
+          await Fix.findByIdAndUpdate(fixId, {
+            status: 'blocked',
+            hasCompatibilityIssue: false,
+            errorMessage: 'Docker Desktop is offline. SafeStack strictly enforces fail-closed container isolation and refused to execute untrusted project scripts directly on your host OS. Start Docker Desktop and click Retry Tests to verify compatibility.',
+          });
+
+          await Vulnerability.findByIdAndUpdate(vulnerability._id, { status: 'open' });
+          return;
         }
 
-        await Fix.findByIdAndUpdate(fixId, {
-          status: 'completed',
-          completedAt: new Date(),
-          reScanResult,
-        });
-
-        // Mark vulnerability as resolved in database
-        await Vulnerability.findByIdAndUpdate(vulnerability._id, {
-          status: 'fixed',
-          resolvedAt: new Date(),
-        });
-
-        logger.info('Fix: applied, tested, and re-scanned successfully', {
-          fixId,
-          packageName,
-          fromVersion,
-          toVersion: actualToVersion,
-          isResolved: reScanResult.isResolved,
-        });
-      } else {
         // Test failed -> Compatibility issue
         logger.warn('Fix: tests failed after update', { fixId, exitCode: testResult.exitCode });
 
@@ -305,7 +487,7 @@ export class FixService {
     const packageJsonPath = path.join(fix.workingDir, 'package.json');
     const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf-8'));
     const packageName = vulnerability.packageName;
-    const currentVer = vulnerability.currentVersion;
+    const currentVer = this.findCurrentVersion(packageJson, packageName) || vulnerability.currentVersion;
 
     // Derive a conservative minor/patch target version
     const cleanVer = currentVer.replace(/[^0-9.]/g, '');
@@ -315,6 +497,26 @@ export class FixService {
     if (parts.length >= 2) {
       const nextMinor = `${parts[0]}.${parseInt(parts[1], 10) + 1}.0`;
       conservativeVersion = `^${nextMinor}`;
+    }
+
+    // Validate that the conservative version is not a downgrade
+    const cleanConservative = VersionValidator.cleanVersion(conservativeVersion);
+    const comparison = VersionValidator.compareSemver(cleanConservative, VersionValidator.cleanVersion(currentVer));
+    if (comparison < 0) {
+      logger.warn('Retry: conservative version would be a downgrade, aborting', {
+        fixId,
+        packageName,
+        currentVer,
+        conservativeVersion,
+      });
+
+      await Fix.findByIdAndUpdate(fixId, {
+        status: 'unsafe_downgrade',
+        resolutionAttempted: true,
+        resolutionSuccessful: false,
+        errorMessage: `Conservative version ${conservativeVersion} would downgrade ${packageName} from ${currentVer}. Manual review required.`,
+      });
+      return false;
     }
 
     logger.info('Retrying fix with compatible version', { fixId, packageName, conservativeVersion });
@@ -328,8 +530,9 @@ export class FixService {
       this.updatePackageVersion(packageJson, packageName, conservativeVersion);
       fs.writeFileSync(packageJsonPath, JSON.stringify(packageJson, null, 2) + '\n', 'utf-8');
 
+      const npmBinRetry = process.platform === 'win32' ? 'npm.cmd' : 'npm';
       try {
-        await execAsync('npm install --package-lock-only', {
+        await execAsync(`${npmBinRetry} install --package-lock-only --ignore-scripts`, {
           cwd: fix.workingDir,
           timeout: 120000,
         });
@@ -393,8 +596,9 @@ export class FixService {
 
         fs.writeFileSync(packageJsonPath, JSON.stringify(packageJson, null, 2) + '\n', 'utf-8');
 
+        const npmBinRevert = process.platform === 'win32' ? 'npm.cmd' : 'npm';
         try {
-          await execAsync('npm install --package-lock-only', { cwd: fix.workingDir });
+          await execAsync(`${npmBinRevert} install --package-lock-only --ignore-scripts`, { cwd: fix.workingDir });
         } catch {
           // ignore
         }
@@ -418,7 +622,35 @@ export class FixService {
   }
 
   /**
+   * Cancel an in-flight or pending fix workflow cleanly.
+   */
+  static async cancelFix(fixId: string): Promise<boolean> {
+    const fix = await Fix.findById(fixId);
+    if (!fix) {
+      throw new Error('Fix record not found');
+    }
+
+    if (['completed', 'reverted', 'failed', 'cancelled'].includes(fix.status)) {
+      return true;
+    }
+
+    await Fix.findByIdAndUpdate(fixId, {
+      status: 'cancelled',
+      completedAt: new Date(),
+      errorMessage: 'Workflow cancelled by user.',
+    });
+
+    await Vulnerability.findByIdAndUpdate(fix.vulnerabilityId, {
+      status: 'open',
+    });
+
+    logger.info('Fix cancelled successfully by user', { fixId });
+    return true;
+  }
+
+  /**
    * Path resolution with path traversal security check.
+   * Ensures the resolved path is within the configured storage directories.
    */
   private static resolveProjectPath(project: any): string {
     if (!project.uploadPath) {
@@ -426,8 +658,11 @@ export class FixService {
     }
 
     const resolved = path.resolve(project.uploadPath);
-    if (resolved.includes('..')) {
-      throw new Error('Invalid project path: contains path traversal');
+    const allowedUploadDir = path.resolve(config.storage.uploadDir);
+    const allowedWorkingDir = path.resolve(config.storage.workingDir);
+
+    if (!resolved.startsWith(allowedUploadDir) && !resolved.startsWith(allowedWorkingDir)) {
+      throw new Error('Invalid project path: outside allowed storage directories');
     }
 
     return resolved;

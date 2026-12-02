@@ -1,4 +1,6 @@
 declare module 'unzipper' {
+  import { Readable } from 'stream';
+
   export function Extract(options: { path: string }): any;
   export function Parse(): any;
   export const Open: {
@@ -6,7 +8,10 @@ declare module 'unzipper' {
       files: Array<{
         path: string;
         type: string;
+        uncompressedSize: number;
+        compressedSize: number;
         buffer: () => Promise<Buffer>;
+        stream: () => Readable;
       }>;
     }>;
   };
@@ -18,5 +23,13 @@ declare module 'dockerode' {
     ping(): Promise<any>;
     listContainers(options?: any): Promise<any>;
     run(image: string, cmd: string[], outputStream: any, createOptions?: any, startOptions?: any): Promise<any>;
+  }
+}
+
+declare global {
+  namespace Express {
+    interface Request {
+      rawBody?: Buffer;
+    }
   }
 }

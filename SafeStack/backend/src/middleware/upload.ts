@@ -15,6 +15,9 @@ const storage = multer.diskStorage({
   },
   filename: (req, file, cb) => {
     const uniqueName = `${uuidv4()}${path.extname(file.originalname)}`;
+    const fullPath = path.join(config.storage.uploadDir, uniqueName);
+    // Track active upload path on req for immediate cleanup on client abort/disconnect
+    (req as any)._activeUploadPath = fullPath;
     cb(null, uniqueName);
   },
 });

@@ -78,9 +78,7 @@ userSchema.methods.comparePassword = async function (
   return bcrypt.compare(candidatePassword, this.password);
 };
 
-// Indexes
-userSchema.index({ email: 1 });
-userSchema.index({ githubInstallationId: 1 }, { sparse: true });
+// Indexes defined directly in field schema options (email: unique, githubInstallationId: sparse)
 
 const User = mongoose.model<IUser>('User', userSchema);
 

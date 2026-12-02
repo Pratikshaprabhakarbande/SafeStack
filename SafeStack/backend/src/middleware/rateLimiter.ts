@@ -4,6 +4,7 @@ import config from '../config/environment';
 const rateLimiter = rateLimit({
   windowMs: config.rateLimit.windowMs,
   max: config.rateLimit.maxRequests,
+  skip: (req) => req.originalUrl?.includes('/webhooks'),
   message: {
     success: false,
     error: {

@@ -9,6 +9,7 @@ export interface IProject extends Document {
   githubRepoUrl?: string;
   githubOwner?: string;
   githubRepo?: string;
+  githubRepoId?: number;
   githubInstallationId?: number;
   defaultBranch: string;
   packageManager: 'npm' | 'yarn' | 'pnpm';
@@ -17,6 +18,9 @@ export interface IProject extends Document {
   hasPackageLock: boolean;
   status: 'uploaded' | 'scanning' | 'scanned' | 'fixing' | 'error';
   lastScanAt?: Date;
+  projectKey?: string;
+  isArchived?: boolean;
+  mergedInto?: Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -58,6 +62,9 @@ const projectSchema = new Schema<IProject>(
       type: String,
       trim: true,
     },
+    githubRepoId: {
+      type: Number,
+    },
     githubInstallationId: {
       type: Number,
     },
@@ -90,6 +97,18 @@ const projectSchema = new Schema<IProject>(
     lastScanAt: {
       type: Date,
     },
+    projectKey: {
+      type: String,
+      trim: true,
+    },
+    isArchived: {
+      type: Boolean,
+      default: false,
+    },
+    mergedInto: {
+      type: Schema.Types.ObjectId,
+      ref: 'Project',
+    },
   },
   {
     timestamps: true,
@@ -100,6 +119,11 @@ const projectSchema = new Schema<IProject>(
 projectSchema.index({ userId: 1 });
 projectSchema.index({ status: 1 });
 projectSchema.index({ githubOwner: 1, githubRepo: 1 });
+projectSchema.index({ githubRepoId: 1 });
+projectSchema.index({ userId: 1, githubRepoId: 1 });
+projectSchema.index({ userId: 1, projectKey: 1 });
+projectSchema.index({ projectKey: 1 });
+projectSchema.index({ isArchived: 1 });
 
 const Project = mongoose.model<IProject>('Project', projectSchema);
 

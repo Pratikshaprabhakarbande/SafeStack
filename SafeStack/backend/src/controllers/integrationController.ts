@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { GitHubService } from '../services/project/githubService';
 import { GeminiService } from '../services/ai/geminiService';
+import { DockerService } from '../services/fix/dockerService';
 
 /**
  * GET /api/v1/integrations/status
@@ -9,6 +10,13 @@ import { GeminiService } from '../services/ai/geminiService';
 export const getIntegrationStatus = async (_req: Request, res: Response) => {
   const githubToken = process.env.GITHUB_TOKEN;
   const githubConfigured = !!(githubToken && githubToken.length > 10);
+
+  let dockerAvailable = false;
+  try {
+    dockerAvailable = await DockerService.checkAvailability();
+  } catch {
+    dockerAvailable = false;
+  }
 
   // Try a lightweight auth check if token present
   let githubAuthenticated = false;
@@ -33,17 +41,27 @@ export const getIntegrationStatus = async (_req: Request, res: Response) => {
             gemini: {
               configured: GeminiService.isAvailable(),
             },
+            docker: {
+              available: dockerAvailable,
+              status: dockerAvailable ? 'available' : 'offline',
+              guidance: dockerAvailable
+                ? 'Docker Desktop is connected and ready for containerized test isolation.'
+                : 'Docker Desktop is offline. SafeStack enforces fail-closed isolation and blocks host execution of untrusted scripts. Start Docker Desktop to run tests in container isolation.',
+            },
           },
         });
         return;
       }
     } catch (err: any) {
       githubAuthenticated = false;
-      githubAuthError = err.message?.includes('401')
-        ? 'Invalid or expired GitHub token'
-        : err.message?.includes('403')
-        ? 'GitHub token lacks required permissions'
-        : 'GitHub authentication failed';
+      const status = err?.status || err?.response?.status;
+      const msg = String(err?.message || '');
+      githubAuthError =
+        status === 401 || msg.includes('401') || msg.includes('Bad credentials')
+          ? 'Invalid or expired GitHub token (HTTP 401)'
+          : status === 403 || msg.includes('403')
+          ? 'GitHub token lacks required permissions (HTTP 403)'
+          : 'GitHub authentication failed';
     }
   }
 
@@ -57,6 +75,13 @@ export const getIntegrationStatus = async (_req: Request, res: Response) => {
       },
       gemini: {
         configured: GeminiService.isAvailable(),
+      },
+      docker: {
+        available: dockerAvailable,
+        status: dockerAvailable ? 'available' : 'offline',
+        guidance: dockerAvailable
+          ? 'Docker Desktop is connected and ready for containerized test isolation.'
+          : 'Docker Desktop is offline. SafeStack enforces fail-closed isolation and blocks host execution of untrusted scripts. Start Docker Desktop to run tests in container isolation.',
       },
     },
   });

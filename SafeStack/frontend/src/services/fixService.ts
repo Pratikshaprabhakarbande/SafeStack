@@ -15,7 +15,11 @@ export interface FixRecord {
     | 'retrying'
     | 'completed'
     | 'reverted'
-    | 'failed';
+    | 'failed'
+    | 'unsafe_downgrade'
+    | 'manual_review_required'
+    | 'blocked'
+    | 'cancelled';
   packagesBefore?: any;
   packagesAfter?: any;
   updatedPackages: Array<{
@@ -98,6 +102,11 @@ export const fixService = {
     return response.data;
   },
 
+  cancelFix: async (fixId: string) => {
+    const response = await api.post(`/fixes/${fixId}/cancel`);
+    return response.data;
+  },
+
   createPullRequest: async (fixId: string, customTitle?: string, customBody?: string): Promise<{ success: boolean; data: PullRequestRecord }> => {
     const response = await api.post('/pull-requests', { fixId, customTitle, customBody });
     return response.data;
@@ -118,6 +127,7 @@ export const fixService = {
     data: {
       github: { configured: boolean; authenticated: boolean; login?: string; error?: string };
       gemini: { configured: boolean };
+      docker?: { available: boolean; status: string; guidance: string };
     };
   }> => {
     const response = await api.get('/integrations/status');

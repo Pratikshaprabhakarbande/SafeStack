@@ -5,7 +5,7 @@ const { execSync } = require('child_process');
 const archiver = require('archiver');
 const FormData = require('form-data');
 
-const API = 'http://localhost:3000/api/v1';
+const API = process.env.API_URL || 'http://localhost:3002/api/v1';
 
 async function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -23,7 +23,7 @@ async function createTestProjectZip(destPath) {
       test: 'node -e "console.log(\'Sample tests passed\'); process.exit(0);"',
     },
     dependencies: {
-      lodash: '4.17.20', // Known high severity prototype pollution
+      minimist: '1.2.0', // Known high severity prototype pollution
     },
   };
 
@@ -107,8 +107,8 @@ async function runE2E() {
     console.log(`  [${idx + 1}] ${v.packageName}@${v.currentVersion} - ${v.severity.toUpperCase()} - ${v.title} (Recommended: ${v.recommendedVersion})`);
   });
 
-  const targetVuln = vulns.find((v) => v.packageName === 'lodash') || vulns[0];
-  if (!targetVuln) throw new Error('Expected vulnerability in lodash was not found');
+  const targetVuln = vulns.find((v) => v.packageName === 'minimist') || vulns[0];
+  if (!targetVuln) throw new Error('Expected vulnerability in minimist was not found');
 
   // 7. Request AI Explanation
   console.log(`\n7. Generating AI explanation for ${targetVuln.packageName}...`);
@@ -122,7 +122,7 @@ async function runE2E() {
   console.log(`\n8. Initiating Safe Automated Fix for ${targetVuln.packageName}...`);
   const fixRes = await axios.post(`${API}/fixes`, {
     vulnerabilityId: targetVuln._id,
-    targetVersion: targetVuln.recommendedVersion || '4.17.21',
+    targetVersion: targetVuln.recommendedVersion || '1.2.8',
   });
   const fixId = fixRes.data.data.fixId;
   console.log('  Fix initiated, Fix ID:', fixId);

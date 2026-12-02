@@ -51,6 +51,7 @@ export class ReScanService {
       if (updatedDep) {
         const osvVulns = await OSVService.queryVulnerability(updatedDep.name, updatedDep.version);
         afterVulns = osvVulns.map(v => ({
+          id: v.id,
           packageName: targetPackageName,
           title: v.summary || 'OSV Advisory',
           severity: OSVService.mapOSVSeverity(v),
@@ -58,10 +59,24 @@ export class ReScanService {
       }
     }
 
-    // Step 2: Check if target package still has vulnerabilities
-    const targetStillVulnerable = afterVulns.some(
-      v => v.packageName.toLowerCase() === targetPackageName.toLowerCase()
-    );
+    // Step 2: Check if the specific targeted vulnerability was resolved
+    const targetId = originalVulnerability?.id || originalVulnerability?.cveId || originalVulnerability?.osvId;
+    const targetTitle = originalVulnerability?.title?.toLowerCase();
+
+    let targetStillVulnerable = false;
+    if (targetId) {
+      targetStillVulnerable = afterVulns.some(
+        v => v.id === targetId || (Array.isArray(v.cve) && v.cve.includes(targetId))
+      );
+    } else if (targetTitle) {
+      targetStillVulnerable = afterVulns.some(v => v.title?.toLowerCase().includes(targetTitle));
+    } else {
+      // If no advisory ID or title, check if any vulnerability of the same severity remains
+      targetStillVulnerable = afterVulns.some(
+        v => v.packageName.toLowerCase() === targetPackageName.toLowerCase() &&
+             v.severity === originalVulnerability?.severity
+      );
+    }
 
     const isResolved = !targetStillVulnerable;
 
